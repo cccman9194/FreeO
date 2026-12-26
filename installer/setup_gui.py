@@ -117,8 +117,8 @@ def register_in_control_panel(install_dir: str, target_exe: str, icon_path: str,
         today_str = datetime.date.today().strftime("%Y%m%d")
 
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, REG_UNINSTALL_KEY) as key:
-            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "Free Office 3.0 (자유 AI 오피스)")
-            winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, "3.0.0")
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "Free Office 3.1 (자유 AI 오피스)")
+            winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, "3.1.0")
             winreg.SetValueEx(key, "Publisher", 0, winreg.REG_SZ, "조대훈 교수님 (Free Office Project)")
             winreg.SetValueEx(key, "InstallLocation", 0, winreg.REG_SZ, install_dir)
             winreg.SetValueEx(key, "DisplayIcon", 0, winreg.REG_SZ, icon_path if os.path.exists(icon_path) else target_exe)
@@ -356,7 +356,7 @@ class SetupInstallerWindow(QWidget):
         lbl_logo.setStyleSheet("font-size: 26px; font-weight: bold; color: #818CF8;")
         header_box.addWidget(lbl_logo)
 
-        lbl_title = QLabel("Free Office v3.0 정식 배포판")
+        lbl_title = QLabel("Free Office v3.1 정식 배포판")
         lbl_title.setStyleSheet("font-size: 15px; font-weight: bold; color: #F8FAFC; margin-left: 6px;")
         header_box.addWidget(lbl_title)
         header_box.addStretch()

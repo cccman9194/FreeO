@@ -99,7 +99,7 @@ def get_app_samples_dir() -> str:
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Free Office 3.0 - 상용 AI 오피스 스위트 (한컴 HWP/HWPX · MS Word · Excel · PPT · PDF)")
+        self.setWindowTitle("Free Office 3.1 - 상용 AI 오피스 스위트 (한컴 HWP/HWPX · MS Word · Excel · PPT · PDF)")
         self.resize(1420, 920)
         self.is_dark_theme = True
         self._dirty_editors = set()
@@ -1291,17 +1291,18 @@ class MainWindow(QMainWindow):
 
     def _show_about_dialog(self):
         msg = (
-            "<h3>Free Office (FreeO) 3.0 정식 상용 에디션</h3>"
+            "<h3>Free Office (FreeO) 3.1 정식 상용 에디션</h3>"
             "<p><b>한컴 HWP/HWPX · MS Office · Adobe Acrobat 완전 통합 AI 오피스 스위트</b></p>"
             "<hr>"
-            "<p>• 한컴 HWP 5.0 정식 파서 + KS X 6101 HWPX 이미지/차트/서식 무손실 왕복 저장</p>"
+            "<p>• 한컴/Word 실제 다중 페이지 분할 캔버스 · F7 용지/여백 1:1 반영 · Ctrl+Enter 쪽 나누기</p>"
+            "<p>• 한컴 HWP 5.0 정식 파서 + KS X 6101 HWPX 이미지/차트/서식/용지 무손실 왕복 저장</p>"
             "<p>• MS Excel 실시간 수식 계산 엔진(SUM/AVERAGE/IF/VLOOKUP 등) + 서식·병합 보존 + Undo/Redo</p>"
             "<p>• MS PowerPoint 16:9 비주얼 슬라이드 캔버스 · 테마 프리셋 · 보고서➔PPTX 원클릭 자동 생성</p>"
             "<p>• Adobe Acrobat 수준 PDF 썸네일 · 검색 하이라이트 · 메모/형광펜 주석 · 병합/분할</p>"
             "<p>• AI Copilot 3.0 (Gemini Hydrogen/Neon + 오프라인 GGUF + @다중문서 교차 참조)</p>"
             "<p style='color: #818CF8;'>개발: FreeO Lab (조대훈 교수님 에디션)</p>"
         )
-        QMessageBox.about(self, "Free Office 3.0 정보", msg)
+        QMessageBox.about(self, "Free Office 3.1 정보", msg)
 
     # ==========================================
     # 컨텍스트 제공 및 AI 연동
