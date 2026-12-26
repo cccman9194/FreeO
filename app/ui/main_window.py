@@ -399,6 +399,10 @@ class MainWindow(QMainWindow):
         act_page_setup.triggered.connect(self._trigger_page_setup)
         page_menu.addAction(act_page_setup)
 
+        act_page_break = QAction("📄 쪽 나누기 삽입 (Ctrl+Enter)", self)
+        act_page_break.triggered.connect(self._insert_page_break)
+        page_menu.addAction(act_page_break)
+
         # ----------------------------------------------------
         # 7. 표 메뉴 (Table - 한컴/Word 완벽 대응 전용 메뉴)
         # ----------------------------------------------------
@@ -582,21 +586,38 @@ class MainWindow(QMainWindow):
         self.setStatusBar(status)
 
         self.lbl_status_file = QLabel("문서 없음")
-        self.lbl_status_file.setStyleSheet("color: #E2E8F0; font-weight: 500;")
         status.addWidget(self.lbl_status_file)
 
         status.addPermanentWidget(QLabel("|"))
 
+        self.lbl_status_page = QLabel("쪽: 1 / 1")
+        status.addPermanentWidget(self.lbl_status_page)
+
+        status.addPermanentWidget(QLabel("|"))
+
         self.lbl_status_stats = QLabel("글자수: 0자")
-        self.lbl_status_stats.setStyleSheet("color: #94A3B8; margin-right: 8px;")
         status.addPermanentWidget(self.lbl_status_stats)
 
         status.addPermanentWidget(QLabel("|"))
 
         selected_m = self.ai_panel.get_selected_model_name()
         self.lbl_status_ai = QLabel(f"⚡ AI 엔진: {selected_m}")
-        self.lbl_status_ai.setStyleSheet("color: #38BDF8; font-weight: bold; margin-right: 12px;")
         status.addPermanentWidget(self.lbl_status_ai)
+        self._apply_statusbar_theme()
+
+    def _apply_statusbar_theme(self):
+        if not hasattr(self, "lbl_status_file"):
+            return
+        if self.is_dark_theme:
+            self.lbl_status_file.setStyleSheet("color: #E2E8F0; font-weight: 500;")
+            self.lbl_status_page.setStyleSheet("color: #A5B4FC; font-weight: 600; margin-right: 8px;")
+            self.lbl_status_stats.setStyleSheet("color: #94A3B8; margin-right: 8px;")
+            self.lbl_status_ai.setStyleSheet("color: #38BDF8; font-weight: bold; margin-right: 12px;")
+        else:
+            self.lbl_status_file.setStyleSheet("color: #0F172A; font-weight: 600;")
+            self.lbl_status_page.setStyleSheet("color: #4338CA; font-weight: 700; margin-right: 8px;")
+            self.lbl_status_stats.setStyleSheet("color: #334155; font-weight: 500; margin-right: 8px;")
+            self.lbl_status_ai.setStyleSheet("color: #0284C7; font-weight: bold; margin-right: 12px;")
 
     def _on_ai_model_changed(self, model_name: str):
         if hasattr(self, "lbl_status_ai"):
@@ -607,6 +628,7 @@ class MainWindow(QMainWindow):
             self.setStyleSheet(DARK_THEME_QSS)
         else:
             self.setStyleSheet(LIGHT_THEME_QSS)
+        self._apply_statusbar_theme()
 
     def _toggle_theme(self):
         self.is_dark_theme = not self.is_dark_theme
@@ -617,6 +639,7 @@ class MainWindow(QMainWindow):
                 editor.apply_theme(self.is_dark_theme)
             elif hasattr(editor, "canvas") and hasattr(editor.canvas, "apply_theme_style"):
                 editor.canvas.apply_theme_style(self.is_dark_theme)
+        self._update_status_stats()
 
     toggle_theme = _toggle_theme
 
@@ -705,6 +728,8 @@ class MainWindow(QMainWindow):
         if editor and hasattr(editor, "save_as"):
             editor.save_as()
             self._clear_editor_dirty(editor)
+            if hasattr(editor, "filepath"):
+                self.lbl_status_file.setText(f"현재 문서: {editor.filepath}")
         elif editor and hasattr(editor, "save"):
             editor.save()
             self._clear_editor_dirty(editor)
@@ -875,6 +900,18 @@ class MainWindow(QMainWindow):
 
     def _update_status_stats(self):
         editor = self.doc_tabs.currentWidget()
+        if editor and hasattr(editor, "canvas") and hasattr(editor.canvas, "get_page_summary_text"):
+            if hasattr(self, "lbl_status_page"):
+                self.lbl_status_page.setText(editor.canvas.get_page_summary_text())
+        elif editor and hasattr(editor, "pdf_doc"):
+            if hasattr(self, "lbl_status_page"):
+                self.lbl_status_page.setText(f"PDF 쪽: {editor.current_page + 1} / {editor.pdf_doc.get_page_count()}")
+        elif editor and hasattr(editor, "pptx_doc"):
+            if hasattr(self, "lbl_status_page"):
+                self.lbl_status_page.setText(f"슬라이드: {editor.current_slide_idx + 1} / {editor.pptx_doc.get_slide_count()}")
+        elif hasattr(self, "lbl_status_page"):
+            self.lbl_status_page.setText("-")
+
         if editor and hasattr(editor, "text_edit"):
             txt = editor.text_edit.toPlainText().replace(" ", "").replace("\n", "")
             self.lbl_status_stats.setText(f"공백제외 글자수: {len(txt):,}자")
@@ -1304,6 +1341,15 @@ class MainWindow(QMainWindow):
         else:
             QMessageBox.information(self, "안내", "현재 열린 문서는 용지 설정을 지원하지 않습니다.")
 
+    def _insert_page_break(self):
+        editor = self.doc_tabs.currentWidget()
+        if editor and hasattr(editor, "insert_page_break"):
+            editor.insert_page_break()
+        elif editor and hasattr(editor, "canvas") and hasattr(editor.canvas, "insert_page_break"):
+            editor.canvas.insert_page_break()
+        else:
+            QMessageBox.information(self, "안내", "현재 열린 문서는 쪽 나누기를 지원하지 않습니다.")
+
     def _trigger_table_dialog(self):
         editor = self.doc_tabs.currentWidget()
         if editor and hasattr(editor, "canvas"):
@@ -1363,6 +1409,9 @@ class MainWindow(QMainWindow):
         if not isinstance(editor, HWPXEditorWidget):
             QMessageBox.warning(self, "변환 불가", "현재 탭에 한컴 HWPX 문서가 열려 있어야 합니다.")
             return
+        editor.hwpx_doc.set_page_setup(*editor.canvas.get_page_setup())
+        editor.hwpx_doc.sync_from_qtextdocument(editor.text_edit.document())
+        editor.hwpx_doc.save(editor.filepath)
         target, _ = QFileDialog.getSaveFileName(self, "Word로 변환 저장", os.path.splitext(editor.filepath)[0] + ".docx", "Word (*.docx)")
         if target:
             DocumentConverter.hwpx_to_docx(editor.filepath, target)
@@ -1375,7 +1424,7 @@ class MainWindow(QMainWindow):
             return
         target, _ = QFileDialog.getSaveFileName(self, "PDF로 변환 저장", os.path.splitext(editor.filepath)[0] + ".pdf", "PDF (*.pdf)")
         if target:
-            DocumentConverter.hwpx_to_pdf(editor.filepath, target)
+            editor.export_pdf(target)
             self.open_file(target)
 
     def _conv_docx_to_hwpx(self):
@@ -1383,6 +1432,7 @@ class MainWindow(QMainWindow):
         if not isinstance(editor, DOCXEditorWidget):
             QMessageBox.warning(self, "변환 불가", "현재 탭에 MS Word 문서가 열려 있어야 합니다.")
             return
+        editor.docx_doc.save_from_qtextdocument(editor.text_edit.document(), editor.filepath, page_setup=editor.canvas.get_page_setup())
         target, _ = QFileDialog.getSaveFileName(self, "HWPX로 변환 저장", os.path.splitext(editor.filepath)[0] + ".hwpx", "한컴 HWPX (*.hwpx)")
         if target:
             DocumentConverter.docx_to_hwpx(editor.filepath, target)
@@ -1395,7 +1445,7 @@ class MainWindow(QMainWindow):
             return
         target, _ = QFileDialog.getSaveFileName(self, "PDF로 변환 저장", os.path.splitext(editor.filepath)[0] + ".pdf", "PDF (*.pdf)")
         if target:
-            DocumentConverter.docx_to_pdf(editor.filepath, target)
+            editor.export_pdf(target)
             self.open_file(target)
 
     def _conv_pdf_to_docx(self):

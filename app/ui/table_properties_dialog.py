@@ -337,8 +337,8 @@ class TablePropertiesDialog(QDialog):
             self.lbl_dim_status.setText("✅ 모든 열 너비가 균등하게 분배되었습니다. [적용] 또는 [확인]을 누르면 반영됩니다.")
 
     def _fit_table_to_page_width(self):
-        # A4 용지 기준 인쇄 폭 ~650px
-        target_w = 650.0
+        # 현재 용지 및 여백에 따른 실제 본문 가용 폭 동적 계산
+        target_w = self.editor.get_body_width_px() if hasattr(self.editor, "get_body_width_px") else 650.0
         avg_px = target_w / max(1, self.num_cols)
         self.col_widths = [avg_px] * self.num_cols
         self.spin_total_width.setValue(px_to_mm(target_w))

@@ -60,8 +60,10 @@ class DOCXEditorWidget(QWidget):
         self.canvas = A4PageCanvasWidget(edit_tab_widget, is_dark_mode=self.is_dark_theme)
         self.text_edit = self.canvas.editor
         self.text_edit.textChanged.connect(self._on_text_changed)
+        self.canvas.page_setup_changed.connect(self._on_page_setup_changed)
+        self.canvas.page_info_changed.connect(self._on_page_info_changed)
 
-        self.toolbar = OfficeFormattingToolbar(self.text_edit, edit_tab_widget)
+        self.toolbar = OfficeFormattingToolbar(self.text_edit, edit_tab_widget, is_dark=self.is_dark_theme)
         edit_tab_layout.addWidget(self.toolbar)
         edit_tab_layout.addWidget(self.canvas)
 
@@ -105,6 +107,10 @@ class DOCXEditorWidget(QWidget):
         if not self.docx_doc.is_loaded:
             return
 
+        # 문서에 저장된 편집 용지 규격/방향/여백 반영
+        paper_name, is_landscape, margins = self.docx_doc.get_page_setup()
+        self.canvas.apply_page_setup(paper_name, is_landscape, margins, emit_signal=False)
+
         rich_html = self.docx_doc.to_html(dark_mode=self.is_dark_theme)
         self.text_edit.blockSignals(True)
         self.text_edit.setHtml(rich_html)
@@ -123,10 +129,23 @@ class DOCXEditorWidget(QWidget):
             f"MS Word: {len(self.docx_doc.paragraphs)}개 문단 | {len(self.docx_doc.tables)}개 표 | {char_count:,}자"
         )
 
+    def _on_page_setup_changed(self, paper_name: str, is_landscape: bool, margins):
+        parent_win = self.window()
+        if parent_win and hasattr(parent_win, "_update_status_stats"):
+            parent_win._update_status_stats()
+        self.document_modified.emit()
+
+    def _on_page_info_changed(self, cur_page: int, total_pages: int):
+        parent_win = self.window()
+        if parent_win and hasattr(parent_win, "_update_status_stats"):
+            parent_win._update_status_stats()
+
     def _on_text_changed(self):
         char_count = len(self.text_edit.toPlainText().replace(" ", "").replace("\n", ""))
+        para_cnt = max(1, self.text_edit.document().blockCount())
+        tbl_cnt = sum(1 for f in self.text_edit.document().rootFrame().childFrames() if isinstance(f, QTextTable))
         self.lbl_info.setText(
-            f"MS Word: {len(self.docx_doc.paragraphs)}개 문단 | {len(self.docx_doc.tables)}개 표 | {char_count:,}자"
+            f"MS Word: {para_cnt}개 문단 | {tbl_cnt}개 표 | {char_count:,}자 | {self.canvas.get_page_count()}쪽"
         )
         parent_win = self.window()
         if parent_win and hasattr(parent_win, "_update_status_stats"):
@@ -152,6 +171,10 @@ class DOCXEditorWidget(QWidget):
             tbl_summary += "\n"
         self.tbl_preview.setPlainText(tbl_summary)
 
+    def insert_page_break(self):
+        self.canvas.insert_page_break()
+        self.document_modified.emit()
+
     def insert_date_time(self):
         now_str = datetime.now().strftime("%Y년 %m월 %d일 %H:%M")
         cur = self.text_edit.textCursor()
@@ -160,7 +183,11 @@ class DOCXEditorWidget(QWidget):
 
     def save(self):
         try:
-            self.docx_doc.save_from_qtextdocument(self.text_edit.document(), self.filepath)
+            self.docx_doc.save_from_qtextdocument(
+                self.text_edit.document(),
+                self.filepath,
+                page_setup=self.canvas.get_page_setup(),
+            )
             QMessageBox.information(self, "저장 완료", f"MS Word 문서가 성공적으로 저장되었습니다:\n{self.filepath}")
         except Exception as e:
             QMessageBox.critical(self, "저장 실패", f"Word 저장 중 오류가 발생했습니다:\n{e}")
@@ -174,14 +201,16 @@ class DOCXEditorWidget(QWidget):
 
     def print_document(self):
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        self.canvas.configure_printer(printer)
         dlg = QPrintDialog(printer, self)
         if dlg.exec() == QPrintDialog.DialogCode.Accepted:
-            self.text_edit.print(printer)
+            self.canvas.print_to_printer(printer)
 
     def print_preview(self):
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        self.canvas.configure_printer(printer)
         preview = QPrintPreviewDialog(printer, self)
-        preview.paintRequested.connect(self.text_edit.print)
+        preview.paintRequested.connect(self.canvas.print_to_printer)
         preview.exec()
 
     def export_pdf(self, target_path: Optional[str] = None):
@@ -192,7 +221,7 @@ class DOCXEditorWidget(QWidget):
             printer = QPrinter(QPrinter.PrinterMode.HighResolution)
             printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
             printer.setOutputFileName(target_path)
-            self.text_edit.print(printer)
+            self.canvas.print_to_printer(printer)
             QMessageBox.information(self, "내보내기 완료", f"PDF 파일이 성공적으로 생성되었습니다:\n{target_path}")
 
     def insert_image(self):
@@ -290,4 +319,40 @@ class DOCXEditorWidget(QWidget):
 
     def apply_theme(self, is_dark: bool):
         self.is_dark_theme = is_dark
+        self.toolbar.apply_theme(is_dark)
         self.canvas.apply_theme_style(is_dark)
+        # 테마 전환 시 다크/라이트 텍스트 대비 색상 자동 재조정
+        from PyQt6.QtGui import QTextCharFormat, QColor
+        light_set = {"#ffffff", "#f8fafc", "#e2e8f0", "#cbd5e1", "#f1f5f9"}
+        dark_set = {"#000000", "#0f172a", "#111827", "#1e293b", "#1e1b4b"}
+        doc = self.text_edit.document()
+        cur = QTextCursor(doc)
+        prev_block = self.text_edit.signalsBlocked()
+        self.text_edit.blockSignals(True)
+        try:
+            blk = doc.begin()
+            while blk.isValid():
+                b_it = blk.begin()
+                while not b_it.atEnd():
+                    frag = b_it.fragment()
+                    if frag.isValid() and not frag.charFormat().isImageFormat():
+                        cf = frag.charFormat()
+                        fg = cf.foreground().color()
+                        if fg.isValid():
+                            cname = fg.name().lower()
+                            if not is_dark and cname in light_set:
+                                cur.setPosition(frag.position())
+                                cur.setPosition(frag.position() + frag.length(), QTextCursor.MoveMode.KeepAnchor)
+                                ncf = QTextCharFormat()
+                                ncf.setForeground(QColor("#0F172A"))
+                                cur.mergeCharFormat(ncf)
+                            elif is_dark and cname in dark_set:
+                                cur.setPosition(frag.position())
+                                cur.setPosition(frag.position() + frag.length(), QTextCursor.MoveMode.KeepAnchor)
+                                ncf = QTextCharFormat()
+                                ncf.setForeground(QColor("#F8FAFC"))
+                                cur.mergeCharFormat(ncf)
+                    b_it += 1
+                blk = blk.next()
+        finally:
+            self.text_edit.blockSignals(prev_block)

@@ -103,6 +103,9 @@ class HWPXDocument:
         self.tables: List[HWPXTable] = []
         self.images: List[str] = []  # archive 내 BinData 경로 목록
         self._extracted_media: Dict[str, str] = {}  # binaryItemIDRef -> 로컬 캐시 파일 경로
+        self.page_paper_name: str = "A4"
+        self.page_is_landscape: bool = False
+        self.page_margins = None
         self.is_loaded = False
 
         if filepath and os.path.exists(filepath):
@@ -144,7 +147,132 @@ class HWPXDocument:
             self.section_trees[sec_name] = tree
 
         self._parse_structure()
+        self._parse_page_setup()
         self.is_loaded = True
+
+    def _parse_page_setup(self):
+        """section0.xml의 <hp:secPr><hp:pagePr>에서 용지 규격, 방향, 여백(HWPUNIT -> mm)을 복원합니다."""
+        try:
+            try:
+                from core.hwp_spec import PageMargins, hwpunit_to_mm, match_paper_name, get_standard_margins
+            except ImportError:
+                from app.core.hwp_spec import PageMargins, hwpunit_to_mm, match_paper_name, get_standard_margins
+
+            self.page_paper_name = "A4"
+            self.page_is_landscape = False
+            self.page_margins = get_standard_margins("public_default")
+
+            if not self.section_trees:
+                return
+            sec_root = list(self.section_trees.values())[0].getroot()
+            page_pr = sec_root.find(f'.//{{{NS["hp"]}}}pagePr')
+            if page_pr is None:
+                return
+
+            w_hu = int(page_pr.attrib.get('width', '59528'))
+            h_hu = int(page_pr.attrib.get('height', '84186'))
+            landscape_attr = page_pr.attrib.get('landscape', 'WIDELY').upper()
+            w_mm = hwpunit_to_mm(w_hu)
+            h_mm = hwpunit_to_mm(h_hu)
+            paper_name, is_land = match_paper_name(w_mm, h_mm)
+            if landscape_attr in ('NARROWLY', 'LANDSCAPE'):
+                is_land = True
+            self.page_paper_name = paper_name
+            self.page_is_landscape = is_land
+
+            m_el = page_pr.find(f'{{{NS["hp"]}}}margin')
+            if m_el is not None:
+                self.page_margins = PageMargins(
+                    name="문서 설정",
+                    top_mm=hwpunit_to_mm(int(m_el.attrib.get('top', '5669'))),
+                    bottom_mm=hwpunit_to_mm(int(m_el.attrib.get('bottom', '4252'))),
+                    left_mm=hwpunit_to_mm(int(m_el.attrib.get('left', '8504'))),
+                    right_mm=hwpunit_to_mm(int(m_el.attrib.get('right', '8504'))),
+                    header_mm=hwpunit_to_mm(int(m_el.attrib.get('header', '4252'))),
+                    footer_mm=hwpunit_to_mm(int(m_el.attrib.get('footer', '4252'))),
+                    gutter_mm=hwpunit_to_mm(int(m_el.attrib.get('gutter', '0'))),
+                )
+        except Exception:
+            pass
+
+    def get_page_setup(self):
+        try:
+            from core.hwp_spec import get_standard_margins
+        except ImportError:
+            from app.core.hwp_spec import get_standard_margins
+        m = self.page_margins.clone() if self.page_margins is not None else get_standard_margins("public_default")
+        return self.page_paper_name, self.page_is_landscape, m
+
+    def set_page_setup(self, paper_name: str, is_landscape: bool, margins) -> None:
+        self.page_paper_name = paper_name
+        self.page_is_landscape = bool(is_landscape)
+        self.page_margins = margins.clone() if hasattr(margins, "clone") else margins
+        self._apply_page_setup_to_section()
+
+    def _build_sec_pr_element(self) -> ET.Element:
+        try:
+            from core.hwp_spec import get_paper_dimensions_mm, mm_to_hwpunit, get_standard_margins
+        except ImportError:
+            from app.core.hwp_spec import get_paper_dimensions_mm, mm_to_hwpunit, get_standard_margins
+        m = self.page_margins or get_standard_margins("public_default")
+        w_mm, h_mm = get_paper_dimensions_mm(self.page_paper_name, self.page_is_landscape)
+        sec_pr = ET.Element(f'{{{NS["hp"]}}}secPr')
+        sec_pr.attrib['id'] = ''
+        sec_pr.attrib['textDirection'] = 'HORIZONTAL'
+        page_pr = ET.SubElement(sec_pr, f'{{{NS["hp"]}}}pagePr')
+        page_pr.attrib['landscape'] = 'NARROWLY' if self.page_is_landscape else 'WIDELY'
+        page_pr.attrib['width'] = str(mm_to_hwpunit(w_mm))
+        page_pr.attrib['height'] = str(mm_to_hwpunit(h_mm))
+        page_pr.attrib['gutterType'] = 'LEFT_ONLY'
+        m_el = ET.SubElement(page_pr, f'{{{NS["hp"]}}}margin')
+        m_el.attrib['header'] = str(mm_to_hwpunit(m.header_mm))
+        m_el.attrib['footer'] = str(mm_to_hwpunit(m.footer_mm))
+        m_el.attrib['gutter'] = str(mm_to_hwpunit(m.gutter_mm))
+        m_el.attrib['left'] = str(mm_to_hwpunit(m.left_mm))
+        m_el.attrib['right'] = str(mm_to_hwpunit(m.right_mm))
+        m_el.attrib['top'] = str(mm_to_hwpunit(m.top_mm))
+        m_el.attrib['bottom'] = str(mm_to_hwpunit(m.bottom_mm))
+        return sec_pr
+
+    def _apply_page_setup_to_section(self):
+        """현재 self.page_* 설정을 section0.xml의 첫 번째 secPr/pagePr에 기록합니다."""
+        if not self.section_trees:
+            return
+        try:
+            from core.hwp_spec import get_paper_dimensions_mm, mm_to_hwpunit, get_standard_margins
+        except ImportError:
+            from app.core.hwp_spec import get_paper_dimensions_mm, mm_to_hwpunit, get_standard_margins
+        m = self.page_margins or get_standard_margins("public_default")
+        w_mm, h_mm = get_paper_dimensions_mm(self.page_paper_name, self.page_is_landscape)
+
+        sec_root = list(self.section_trees.values())[0].getroot()
+        sec_pr = sec_root.find(f'.//{{{NS["hp"]}}}secPr')
+        if sec_pr is None:
+            first_p = sec_root.find(f'{{{NS["hp"]}}}p')
+            if first_p is not None:
+                first_run = first_p.find(f'{{{NS["hp"]}}}run')
+                if first_run is None:
+                    first_run = ET.SubElement(first_p, f'{{{NS["hp"]}}}run')
+                    first_run.attrib['charPrIDRef'] = '0'
+                first_run.insert(0, self._build_sec_pr_element())
+            return
+
+        page_pr = sec_pr.find(f'{{{NS["hp"]}}}pagePr')
+        if page_pr is None:
+            page_pr = ET.SubElement(sec_pr, f'{{{NS["hp"]}}}pagePr')
+        page_pr.attrib['landscape'] = 'NARROWLY' if self.page_is_landscape else 'WIDELY'
+        page_pr.attrib['width'] = str(mm_to_hwpunit(w_mm))
+        page_pr.attrib['height'] = str(mm_to_hwpunit(h_mm))
+        m_el = page_pr.find(f'{{{NS["hp"]}}}margin')
+        if m_el is None:
+            m_el = ET.SubElement(page_pr, f'{{{NS["hp"]}}}margin')
+        m_el.attrib['header'] = str(mm_to_hwpunit(m.header_mm))
+        m_el.attrib['footer'] = str(mm_to_hwpunit(m.footer_mm))
+        m_el.attrib['gutter'] = str(mm_to_hwpunit(m.gutter_mm))
+        m_el.attrib['left'] = str(mm_to_hwpunit(m.left_mm))
+        m_el.attrib['right'] = str(mm_to_hwpunit(m.right_mm))
+        m_el.attrib['top'] = str(mm_to_hwpunit(m.top_mm))
+        m_el.attrib['bottom'] = str(mm_to_hwpunit(m.bottom_mm))
 
     def _extract_bindata_media(self):
         """ZIP 아카이브의 BinData/* 이미지를 로컬 캐시 폴더에 복원하여 ID별로 매핑합니다."""
@@ -389,12 +517,13 @@ class HWPXDocument:
                             )
                             runs_html.append(span)
 
+                pb_style = "page-break-before: always; " if p.attrib.get('pageBreak') == '1' else ""
                 if runs_html:
                     html_blocks.append(
-                        f'<p style="text-align: {align}; line-height: 1.6; margin: 6px 0;">{"".join(runs_html)}</p>'
+                        f'<p style="{pb_style}text-align: {align}; line-height: 1.6; margin: 6px 0;">{"".join(runs_html)}</p>'
                     )
                 elif not pic_els:
-                    html_blocks.append('<p style="line-height: 1.6; margin: 4px 0;"><br/></p>')
+                    html_blocks.append(f'<p style="{pb_style}line-height: 1.6; margin: 4px 0;"><br/></p>')
 
         return "\n".join(html_blocks)
 
@@ -818,7 +947,7 @@ class HWPXDocument:
         sec_name = list(self.section_trees.keys())[0]
         sec_root = self.section_trees[sec_name].getroot()
 
-        # 기존 섹션 직계 문단 중 secPr(용지 설정) 보존
+        # 기존 섹션 직계 문단 중 secPr(용지 설정) 보존 또는 신규 생성
         preserved_sec_pr = None
         for p in list(sec_root):
             if p.tag == f'{{{NS["hp"]}}}p' or p.tag.endswith('}p'):
@@ -826,6 +955,8 @@ class HWPXDocument:
                 if sp is not None and preserved_sec_pr is None:
                     preserved_sec_pr = sp
                 sec_root.remove(p)
+        if preserved_sec_pr is None:
+            preserved_sec_pr = self._build_sec_pr_element()
 
         root_frame = text_doc.rootFrame()
         it = root_frame.begin()
@@ -878,6 +1009,13 @@ class HWPXDocument:
                 p_el.attrib['id'] = str(p_counter)
                 p_el.attrib['paraPrIDRef'] = self._get_or_create_para_pr_id(align_key)
                 p_el.attrib['styleIDRef'] = '0'
+                try:
+                    from PyQt6.QtGui import QTextFormat
+                    prop_pb = int(QTextFormat.Property.UserProperty) + 102
+                    if bool(bfmt.property(prop_pb)) or bool(bfmt.pageBreakPolicy() & QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore):
+                        p_el.attrib['pageBreak'] = '1'
+                except Exception:
+                    pass
 
                 sec_pr_attached = False
                 has_content = False
@@ -946,6 +1084,7 @@ class HWPXDocument:
             it += 1
 
         self._parse_structure()
+        self._apply_page_setup_to_section()
 
     def add_paragraph(self, text: str, is_heading: bool = False, heading_level: int = 0):
         if not self.section_trees:
@@ -1140,6 +1279,7 @@ class HWPXDocument:
         doc.section_trees['Contents/section0.xml'] = ET.ElementTree(sec_root)
 
         doc._parse_structure()
+        doc._apply_page_setup_to_section()
         doc.is_loaded = True
         doc.save(output_path)
         return doc

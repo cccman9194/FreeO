@@ -5,7 +5,7 @@ C:\Program Files (x86)\Hnc\Office 2024\HOffice130\Bin\HwpAutomation.tlb 및
 Shared\HwpTemplate 표준 템플릿(OWPML KS X 6101) 분석 데이터 통합
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, Tuple, List, Optional
 
 
@@ -137,6 +137,37 @@ class PageMargins:
     @property
     def footer_hwpunit(self) -> int:
         return mm_to_hwpunit(self.footer_mm)
+
+    @property
+    def gutter_hwpunit(self) -> int:
+        return mm_to_hwpunit(self.gutter_mm)
+
+    def clone(self) -> "PageMargins":
+        return replace(self)
+
+
+def get_paper_dimensions_mm(paper_name: str, is_landscape: bool = False) -> Tuple[float, float]:
+    """지정된 용지 규격과 방향에 따른 실제 (너비_mm, 높이_mm)를 반환합니다."""
+    p = STANDARD_PAPERS.get(paper_name, STANDARD_PAPERS["A4"])
+    if is_landscape:
+        return p.height_mm, p.width_mm
+    return p.width_mm, p.height_mm
+
+
+def match_paper_name(width_mm: float, height_mm: float, tolerance_mm: float = 4.0) -> Tuple[str, bool]:
+    """밀리미터 치수에서 가장 일치하는 표준 용지명과 가로(landscape) 여부를 판별합니다."""
+    for key, p in STANDARD_PAPERS.items():
+        if abs(width_mm - p.width_mm) <= tolerance_mm and abs(height_mm - p.height_mm) <= tolerance_mm:
+            return key, False
+        if abs(width_mm - p.height_mm) <= tolerance_mm and abs(height_mm - p.width_mm) <= tolerance_mm:
+            return key, True
+    return "A4", (width_mm > height_mm)
+
+
+def get_standard_margins(key: str = "public_default") -> PageMargins:
+    """전역 프리셋 오염을 방지하기 위해 PageMargins 복사본을 반환합니다."""
+    base = STANDARD_MARGINS.get(key, STANDARD_MARGINS["public_default"])
+    return base.clone()
 
 
 STANDARD_MARGINS: Dict[str, PageMargins] = {

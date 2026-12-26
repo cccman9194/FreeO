@@ -438,7 +438,35 @@ QHeaderView::section {
 
 QStatusBar {
     background-color: #FFFFFF;
-    color: #64748B;
-    border-top: 1px solid #E2E8F0;
+    color: #334155;
+    border-top: 1px solid #CBD5E1;
+}
+
+QGroupBox {
+    border: 1px solid #CBD5E1;
+    border-radius: 8px;
+    margin-top: 16px;
+    padding-top: 10px;
+    font-weight: 600;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    padding: 0 8px;
+    color: #4338CA;
+}
+
+QRadioButton::indicator {
+    width: 14px;
+    height: 14px;
+    border-radius: 8px;
+    border: 2px solid #64748B;
+    background-color: #FFFFFF;
+}
+
+QRadioButton::indicator:checked {
+    border: 2px solid #4F46E5;
+    background-color: #4F46E5;
 }
 """

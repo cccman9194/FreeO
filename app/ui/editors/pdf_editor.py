@@ -254,6 +254,7 @@ class PDFEditorWidget(QWidget):
 
     def _rotate_page(self, angle: int):
         self.pdf_doc.rotate_page(self.current_page, angle)
+        self._rebuild_thumbnails()
         self._render_current_page()
         self.document_modified.emit()
 
@@ -270,13 +271,16 @@ class PDFEditorWidget(QWidget):
                 pass
         elif text == "너비 맞춤":
             avail_w = self.scroll_area.viewport().width() - 40
-            if avail_w > 100:
-                self.zoom = max(0.5, avail_w / 600.0)
+            if avail_w > 100 and self.pdf_doc.doc and self.pdf_doc.get_page_count() > 0:
+                page_w = max(100.0, float(self.pdf_doc.doc[self.current_page].rect.width))
+                self.zoom = max(0.3, min(4.0, avail_w / page_w))
                 self._render_current_page()
         elif text == "전체 맞춤":
+            avail_w = self.scroll_area.viewport().width() - 40
             avail_h = self.scroll_area.viewport().height() - 40
-            if avail_h > 100:
-                self.zoom = max(0.4, avail_h / 850.0)
+            if avail_h > 100 and self.pdf_doc.doc and self.pdf_doc.get_page_count() > 0:
+                rect = self.pdf_doc.doc[self.current_page].rect
+                self.zoom = max(0.3, min(4.0, min(avail_w / max(100.0, rect.width), avail_h / max(100.0, rect.height))))
                 self._render_current_page()
 
     def _go_first(self):
@@ -317,7 +321,9 @@ class PDFEditorWidget(QWidget):
         if res == QMessageBox.StandardButton.Yes:
             if self.pdf_doc.delete_page(self.current_page):
                 self.current_page = min(self.current_page, self.pdf_doc.get_page_count() - 1)
+                self._rebuild_thumbnails()
                 self._render_current_page()
+                self.text_view.setPlainText(self.pdf_doc.get_full_text())
                 self.document_modified.emit()
 
     def print_document(self):

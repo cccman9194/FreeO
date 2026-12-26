@@ -13,9 +13,9 @@ from PyQt6.QtGui import QTextCursor, QTextCharFormat, QTextBlockFormat, QFont
 from PyQt6.QtCore import Qt
 
 try:
-    from core.hwp_spec import STANDARD_MARGINS, PageMargins
+    from core.hwp_spec import STANDARD_MARGINS, STANDARD_PAPERS, PageMargins, get_standard_margins
 except ImportError:
-    from app.core.hwp_spec import STANDARD_MARGINS, PageMargins
+    from app.core.hwp_spec import STANDARD_MARGINS, STANDARD_PAPERS, PageMargins, get_standard_margins
 
 
 class HwpActionRunner:
@@ -66,22 +66,42 @@ class HwpActionRunner:
         if not text_edit:
             return False, "에디터 위젯이 유효하지 않습니다."
 
-        # 1. 여백 변경 (HPageDef::Margins)
+        # 1. 편집 용지 및 여백 변경 (HPageDef::Margins / Paper / Orientation)
         if action_name in ("SetMargins", "SetPageMargins", "PageSetup"):
             if canvas:
+                paper_name = params.get("paper", canvas.paper_name)
+                if paper_name not in STANDARD_PAPERS:
+                    paper_name = canvas.paper_name
+                is_landscape = bool(params.get("landscape", canvas.is_landscape))
+                if str(params.get("orientation", "")).lower() in ("landscape", "가로"):
+                    is_landscape = True
+                elif str(params.get("orientation", "")).lower() in ("portrait", "세로"):
+                    is_landscape = False
+
                 m_type = params.get("preset", "")
                 if m_type == "narrow" or params.get("narrow"):
-                    canvas.margins = STANDARD_MARGINS["narrow"]
+                    new_margins = get_standard_margins("narrow")
                 elif m_type == "wide" or params.get("wide"):
-                    canvas.margins = STANDARD_MARGINS["wide"]
+                    new_margins = get_standard_margins("wide")
+                elif m_type in STANDARD_MARGINS:
+                    new_margins = get_standard_margins(m_type)
                 else:
-                    top = float(params.get("top", canvas.margins.top_mm))
-                    bottom = float(params.get("bottom", canvas.margins.bottom_mm))
-                    left = float(params.get("left", canvas.margins.left_mm))
-                    right = float(params.get("right", canvas.margins.right_mm))
-                    canvas.margins = PageMargins("사용자 지정", top, bottom, left, right, 15.0, 15.0)
-                canvas._apply_margins_to_editor()
-                return True, f"용지 여백 설정 (좌:{canvas.margins.left_mm}mm, 우:{canvas.margins.right_mm}mm)"
+                    cur_m = canvas.margins
+                    new_margins = PageMargins(
+                        "사용자 지정",
+                        float(params.get("top", cur_m.top_mm)),
+                        float(params.get("bottom", cur_m.bottom_mm)),
+                        float(params.get("left", cur_m.left_mm)),
+                        float(params.get("right", cur_m.right_mm)),
+                        float(params.get("header", cur_m.header_mm)),
+                        float(params.get("footer", cur_m.footer_mm)),
+                        float(params.get("gutter", cur_m.gutter_mm)),
+                    )
+                canvas.apply_page_setup(paper_name, is_landscape, new_margins, emit_signal=True)
+                return True, (
+                    f"편집 용지 설정 ({paper_name} {'가로' if is_landscape else '세로'}, "
+                    f"상:{new_margins.top_mm} 하:{new_margins.bottom_mm} 좌:{new_margins.left_mm} 우:{new_margins.right_mm}mm)"
+                )
 
         # 2. 표 삽입 (HTableCreation)
         elif action_name in ("InsertTable", "TableCreate"):
@@ -172,8 +192,7 @@ class HwpActionRunner:
         # 여백 좁게 패턴
         if "여백" in text and ("좁게" in text or "15mm" in text):
             if canvas:
-                canvas.margins = STANDARD_MARGINS["narrow"]
-                canvas._apply_margins_to_editor()
+                canvas.apply_page_setup(canvas.paper_name, canvas.is_landscape, get_standard_margins("narrow"), emit_signal=True)
                 return True, "✅ 자연어 명령 인식: 좁은 여백(15mm) 자동 적용"
 
         # 차트/그래프 생성 패턴 감지

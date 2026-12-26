@@ -117,13 +117,64 @@ def create_alignment_icon(align_type: str) -> QIcon:
 class OfficeFormattingToolbar(QWidget):
     formatting_changed = pyqtSignal()
 
-    def __init__(self, target_editor: QTextEdit, parent=None):
+    def __init__(self, target_editor: QTextEdit, parent=None, is_dark: bool = True):
         super().__init__(parent)
         self.setObjectName("FormattingToolbar")
         self.editor = target_editor
+        self.is_dark = is_dark
         self.setStyleSheet(TOOLBAR_QSS)
         self._init_ui()
         self._connect_signals()
+        self.apply_theme(is_dark)
+
+    def apply_theme(self, is_dark: bool):
+        self.is_dark = bool(is_dark)
+        if is_dark:
+            self.setStyleSheet(TOOLBAR_QSS)
+        else:
+            self.setStyleSheet("""
+                QWidget#FormattingToolbar {
+                    background-color: #F1F5F9;
+                    border: 1px solid #CBD5E1;
+                    border-radius: 6px;
+                    padding: 3px;
+                }
+                QComboBox {
+                    background-color: #FFFFFF;
+                    color: #0F172A;
+                    border: 1px solid #CBD5E1;
+                    border-radius: 4px;
+                    padding: 2px 6px;
+                    font-size: 11px;
+                    min-height: 24px;
+                }
+                QComboBox QAbstractItemView {
+                    background-color: #FFFFFF;
+                    color: #0F172A;
+                    selection-background-color: #4F46E5;
+                    selection-color: #FFFFFF;
+                }
+                QPushButton {
+                    background-color: #FFFFFF;
+                    color: #0F172A;
+                    border: 1px solid #CBD5E1;
+                    border-radius: 4px;
+                    padding: 3px 8px;
+                    font-size: 11px;
+                    font-weight: 600;
+                    min-height: 24px;
+                }
+                QPushButton:hover {
+                    background-color: #EEF2FF;
+                    border-color: #4F46E5;
+                    color: #4F46E5;
+                }
+                QPushButton:checked {
+                    background-color: #4F46E5;
+                    border: 1px solid #4338CA;
+                    color: #FFFFFF;
+                }
+            """)
 
     def _init_ui(self):
         layout = QHBoxLayout(self)
@@ -163,26 +214,12 @@ class OfficeFormattingToolbar(QWidget):
         self.btn_size_up = QPushButton("A▲")
         self.btn_size_up.setToolTip("글자 크기 1pt 확대 (Alt+Shift+E)")
         self.btn_size_up.setFixedSize(28, 26)
-        self.btn_size_up.setStyleSheet("""
-            QPushButton {
-                background-color: #334155; color: #FFFFFF; border: 1px solid #475569;
-                border-radius: 4px; font-size: 11px; font-weight: bold; padding: 0px;
-            }
-            QPushButton:hover { background-color: #4F46E5; border-color: #6366F1; }
-        """)
         self.btn_size_up.clicked.connect(self._on_size_up)
         layout.addWidget(self.btn_size_up)
 
         self.btn_size_down = QPushButton("A▼")
         self.btn_size_down.setToolTip("글자 크기 1pt 축소 (Alt+Shift+R)")
         self.btn_size_down.setFixedSize(28, 26)
-        self.btn_size_down.setStyleSheet("""
-            QPushButton {
-                background-color: #334155; color: #FFFFFF; border: 1px solid #475569;
-                border-radius: 4px; font-size: 11px; font-weight: bold; padding: 0px;
-            }
-            QPushButton:hover { background-color: #4F46E5; border-color: #6366F1; }
-        """)
         self.btn_size_down.clicked.connect(self._on_size_down)
         layout.addWidget(self.btn_size_down)
 
@@ -249,26 +286,6 @@ class OfficeFormattingToolbar(QWidget):
     def _create_action_btn(self, text: str, tooltip: str, callback):
         btn = QPushButton(text)
         btn.setToolTip(tooltip)
-        btn.setStyleSheet("""
-            QPushButton {
-                background-color: #334155;
-                color: #FFFFFF;
-                border: 1px solid #475569;
-                border-radius: 4px;
-                padding: 2px 7px;
-                font-size: 11px;
-                font-weight: 600;
-                min-height: 24px;
-            }
-            QPushButton:hover {
-                background-color: #4F46E5;
-                border-color: #6366F1;
-                color: #FFFFFF;
-            }
-            QPushButton:pressed {
-                background-color: #3730A3;
-            }
-        """)
         btn.clicked.connect(callback)
         return btn
 
@@ -277,30 +294,6 @@ class OfficeFormattingToolbar(QWidget):
         btn.setCheckable(True)
         btn.setToolTip(tooltip)
         btn.setFixedSize(30, 26)
-        btn.setStyleSheet("""
-            QPushButton {
-                background-color: #334155;
-                color: #FFFFFF;
-                border: 1px solid #475569;
-                border-radius: 4px;
-                padding: 0px;
-                font-size: 13px;
-                font-family: '맑은 고딕', sans-serif;
-            }
-            QPushButton:hover {
-                background-color: #4F46E5;
-                border-color: #6366F1;
-                color: #FFFFFF;
-            }
-            QPushButton:checked {
-                background-color: #6366F1;
-                border: 1px solid #A5B4FC;
-                color: #FFFFFF;
-            }
-            QPushButton:pressed {
-                background-color: #3730A3;
-            }
-        """)
         font = btn.font()
         font.setFamily("맑은 고딕")
         if bold: font.setBold(True)
@@ -317,25 +310,6 @@ class OfficeFormattingToolbar(QWidget):
         btn.setIconSize(QSize(20, 20))
         btn.setFixedSize(30, 26)
         btn.setToolTip(tooltip)
-        btn.setStyleSheet("""
-            QPushButton {
-                background-color: #334155;
-                border: 1px solid #475569;
-                border-radius: 4px;
-                padding: 0px;
-            }
-            QPushButton:hover {
-                background-color: #4F46E5;
-                border-color: #6366F1;
-            }
-            QPushButton:checked {
-                background-color: #6366F1;
-                border: 1px solid #A5B4FC;
-            }
-            QPushButton:pressed {
-                background-color: #3730A3;
-            }
-        """)
         btn.clicked.connect(callback)
         return btn
 
@@ -507,21 +481,42 @@ class OfficeFormattingToolbar(QWidget):
         if idx == 1:  # 제목 1 (H1)
             fmt.setFontPointSize(20)
             fmt.setFontWeight(QFont.Weight.Bold)
-            fmt.setForeground(QColor("#818CF8"))
+            fmt.setForeground(QColor("#818CF8" if self.is_dark else "#1E3A8A"))
         elif idx == 2:  # 제목 2 (H2)
             fmt.setFontPointSize(16)
             fmt.setFontWeight(QFont.Weight.Bold)
-            fmt.setForeground(QColor("#A5B4FC"))
+            fmt.setForeground(QColor("#A5B4FC" if self.is_dark else "#1D4ED8"))
         elif idx == 3:  # 제목 3 (H3)
             fmt.setFontPointSize(13)
             fmt.setFontWeight(QFont.Weight.Bold)
-            fmt.setForeground(QColor("#C7D2FE"))
+            fmt.setForeground(QColor("#C7D2FE" if self.is_dark else "#2563EB"))
         else:  # 본문
-            fmt.setFontPointSize(11)
+            fmt.setFontPointSize(10.5)
             fmt.setFontWeight(QFont.Weight.Normal)
-            fmt.setForeground(QColor("#F8FAFC"))
+            fmt.setForeground(QColor("#F8FAFC" if self.is_dark else "#0F172A"))
         
         self._merge_char_format(fmt)
+        self.formatting_changed.emit()
+
+    def _clear_formatting(self):
+        """선택 영역 또는 현재 커서 서식을 기본 본문 서식으로 깔끔하게 초기화합니다."""
+        if not self.editor:
+            return
+        fmt = QTextCharFormat()
+        fmt.setFontFamily("맑은 고딕")
+        fmt.setFontPointSize(10.5)
+        fmt.setFontWeight(QFont.Weight.Normal)
+        fmt.setFontItalic(False)
+        fmt.setFontUnderline(False)
+        fmt.setFontStrikeOut(False)
+        fmt.setForeground(QColor("#F8FAFC" if self.is_dark else "#0F172A"))
+        fmt.clearBackground()
+        cursor = self.editor.textCursor()
+        if not cursor.hasSelection():
+            cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+        cursor.setCharFormat(fmt)
+        self.editor.setCurrentCharFormat(fmt)
+        self.update_format_state()
         self.formatting_changed.emit()
 
     def _merge_char_format(self, fmt: QTextCharFormat):

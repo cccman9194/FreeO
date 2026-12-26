@@ -106,6 +106,7 @@ class XLSXFindReplaceDialog(QDialog):
         QMessageBox.information(self, "찾기 결과", f"'{query}' 일치 항목을 찾을 수 없습니다.")
 
     def replace_current(self):
+        import re
         query = self.edit_find.text()
         repl = self.edit_replace.text()
         if not query:
@@ -114,7 +115,7 @@ class XLSXFindReplaceDialog(QDialog):
         it = self.table_widget.currentItem()
         if it and self._get_match(it.text(), query):
             if not self.chk_match_case.isChecked():
-                new_val = it.text().replace(query, repl)
+                new_val = re.sub(re.escape(query), lambda _: repl, it.text(), flags=re.IGNORECASE)
             else:
                 new_val = it.text().replace(query, repl)
             it.setText(new_val)
@@ -122,6 +123,7 @@ class XLSXFindReplaceDialog(QDialog):
         self.find_next()
 
     def replace_all(self):
+        import re
         query = self.edit_find.text()
         repl = self.edit_replace.text()
         if not query:
@@ -132,7 +134,11 @@ class XLSXFindReplaceDialog(QDialog):
             for c in range(self.table_widget.columnCount()):
                 it = self.table_widget.item(r, c)
                 if it and self._get_match(it.text(), query):
-                    it.setText(it.text().replace(query, repl))
+                    if not self.chk_match_case.isChecked():
+                        new_val = re.sub(re.escape(query), lambda _: repl, it.text(), flags=re.IGNORECASE)
+                    else:
+                        new_val = it.text().replace(query, repl)
+                    it.setText(new_val)
                     cnt += 1
 
         QMessageBox.information(self, "바꾸기 완료", f"총 {cnt}개 항목이 변경되었습니다.")
@@ -496,11 +502,25 @@ class XLSXEditorWidget(QWidget):
     # 행 / 열 정밀 삽입 및 삭제 (상용 오피스 규격)
     # ==========================================
 
+    def _rebuild_raw_formulas_from_items(self):
+        """행/열 삽입·삭제 후 QTableWidgetItem UserRole을 기준으로 _raw_formulas 좌표를 재동기화합니다."""
+        self._raw_formulas.clear()
+        for r in range(self.table_widget.rowCount()):
+            for c in range(self.table_widget.columnCount()):
+                it = self.table_widget.item(r, c)
+                if it:
+                    raw = it.data(Qt.ItemDataRole.UserRole)
+                    if isinstance(raw, str) and raw.startswith("="):
+                        self._raw_formulas[(r, c)] = raw
+                    elif it.text().startswith("="):
+                        self._raw_formulas[(r, c)] = it.text()
+                        it.setData(Qt.ItemDataRole.UserRole, it.text())
+
     def insert_row_below(self):
         """선택된 셀 바로 아래 또는 데이터 마지막 행 바로 아래에 새 행 삽입"""
+        self._push_undo_snapshot()
         curr_r = self.table_widget.currentRow()
         if curr_r < 0:
-            # 활성 선택이 없으면 데이터가 있는 마지막 행 탐색
             last_r = -1
             for r in range(self.table_widget.rowCount()):
                 for c in range(self.table_widget.columnCount()):
@@ -513,7 +533,10 @@ class XLSXEditorWidget(QWidget):
 
         self.table_widget.insertRow(target_r)
         self.xlsx_doc.insert_rows(self.current_sheet_name, target_r + 1)
-        
+        self._rebuild_raw_formulas_from_items()
+        self._refresh_formula_tooltips()
+        self._commit_grid_snapshot()
+
         curr_c = max(0, self.table_widget.currentColumn())
         self.table_widget.setCurrentCell(target_r, curr_c)
         item = self.table_widget.item(target_r, curr_c)
@@ -524,11 +547,15 @@ class XLSXEditorWidget(QWidget):
 
     def insert_row_above(self):
         """선택된 셀 위치에 새 행 삽입 (기존 행 아래로 밀림)"""
+        self._push_undo_snapshot()
         curr_r = self.table_widget.currentRow()
         target_r = max(0, curr_r) if curr_r >= 0 else 0
 
         self.table_widget.insertRow(target_r)
         self.xlsx_doc.insert_rows(self.current_sheet_name, target_r + 1)
+        self._rebuild_raw_formulas_from_items()
+        self._refresh_formula_tooltips()
+        self._commit_grid_snapshot()
 
         curr_c = max(0, self.table_widget.currentColumn())
         self.table_widget.setCurrentCell(target_r, curr_c)
@@ -545,20 +572,28 @@ class XLSXEditorWidget(QWidget):
         """현재 선택된 행 삭제"""
         r = self.table_widget.currentRow()
         if r >= 0:
+            self._push_undo_snapshot()
             self.table_widget.removeRow(r)
             self.xlsx_doc.delete_rows(self.current_sheet_name, r + 1)
+            self._rebuild_raw_formulas_from_items()
+            self._refresh_formula_tooltips()
+            self._commit_grid_snapshot()
             self.document_modified.emit()
 
     _on_del_row = delete_row
 
     def insert_col_right(self):
         """선택된 열 오른쪽에 새 열 삽입"""
+        self._push_undo_snapshot()
         curr_c = self.table_widget.currentColumn()
         target_c = curr_c + 1 if curr_c >= 0 else self.table_widget.columnCount()
 
         self.table_widget.insertColumn(target_c)
         self.xlsx_doc.insert_cols(self.current_sheet_name, target_c + 1)
         self._update_column_headers()
+        self._rebuild_raw_formulas_from_items()
+        self._refresh_formula_tooltips()
+        self._commit_grid_snapshot()
 
         curr_r = max(0, self.table_widget.currentRow())
         self.table_widget.setCurrentCell(curr_r, target_c)
@@ -566,12 +601,16 @@ class XLSXEditorWidget(QWidget):
 
     def insert_col_left(self):
         """선택된 열 왼쪽에 새 열 삽입"""
+        self._push_undo_snapshot()
         curr_c = self.table_widget.currentColumn()
         target_c = max(0, curr_c) if curr_c >= 0 else 0
 
         self.table_widget.insertColumn(target_c)
         self.xlsx_doc.insert_cols(self.current_sheet_name, target_c + 1)
         self._update_column_headers()
+        self._rebuild_raw_formulas_from_items()
+        self._refresh_formula_tooltips()
+        self._commit_grid_snapshot()
 
         curr_r = max(0, self.table_widget.currentRow())
         self.table_widget.setCurrentCell(curr_r, target_c)
@@ -584,9 +623,13 @@ class XLSXEditorWidget(QWidget):
         """현재 선택된 열 삭제"""
         c = self.table_widget.currentColumn()
         if c >= 0:
+            self._push_undo_snapshot()
             self.table_widget.removeColumn(c)
             self.xlsx_doc.delete_cols(self.current_sheet_name, c + 1)
             self._update_column_headers()
+            self._rebuild_raw_formulas_from_items()
+            self._refresh_formula_tooltips()
+            self._commit_grid_snapshot()
             self.document_modified.emit()
 
     _on_del_col = delete_col
@@ -724,26 +767,38 @@ class XLSXEditorWidget(QWidget):
         clip_text = QApplication.clipboard().text()
         if not clip_text:
             return
+        self._push_undo_snapshot()
         start_r = max(0, self.table_widget.currentRow())
         start_c = max(0, self.table_widget.currentColumn())
 
         rows = clip_text.split("\n")
-        for r_idx, row_str in enumerate(rows):
-            target_r = start_r + r_idx
-            if target_r >= self.table_widget.rowCount():
-                self.table_widget.insertRow(target_r)
-            cols = row_str.split("\t")
-            for c_idx, cell_val in enumerate(cols):
-                target_c = start_c + c_idx
-                if target_c >= self.table_widget.columnCount():
-                    self.table_widget.insertColumn(target_c)
-                    self._update_column_headers()
-                item = self.table_widget.item(target_r, target_c)
-                if not item:
-                    item = QTableWidgetItem(cell_val)
-                    self.table_widget.setItem(target_r, target_c, item)
-                else:
-                    item.setText(cell_val)
+        self.table_widget.blockSignals(True)
+        try:
+            for r_idx, row_str in enumerate(rows):
+                target_r = start_r + r_idx
+                if target_r >= self.table_widget.rowCount():
+                    self.table_widget.insertRow(target_r)
+                cols = row_str.split("\t")
+                for c_idx, cell_val in enumerate(cols):
+                    target_c = start_c + c_idx
+                    if target_c >= self.table_widget.columnCount():
+                        self.table_widget.insertColumn(target_c)
+                        self._update_column_headers()
+                    item = self.table_widget.item(target_r, target_c)
+                    if not item:
+                        item = QTableWidgetItem(cell_val)
+                        self.table_widget.setItem(target_r, target_c, item)
+                    else:
+                        item.setText(cell_val)
+                    item.setData(Qt.ItemDataRole.UserRole, cell_val)
+                    if cell_val.startswith("="):
+                        self._raw_formulas[(target_r, target_c)] = cell_val
+                    else:
+                        self._raw_formulas.pop((target_r, target_c), None)
+        finally:
+            self.table_widget.blockSignals(False)
+        self._refresh_formula_tooltips()
+        self._commit_grid_snapshot()
         self.document_modified.emit()
 
     def selectAll(self):
@@ -838,8 +893,17 @@ class XLSXEditorWidget(QWidget):
         dlg.exec()
 
     def clear_selected_cells(self):
-        for it in self.table_widget.selectedItems():
-            it.setText("")
+        self._push_undo_snapshot()
+        self.table_widget.blockSignals(True)
+        try:
+            for it in self.table_widget.selectedItems():
+                it.setText("")
+                it.setData(Qt.ItemDataRole.UserRole, "")
+                self._raw_formulas.pop((it.row(), it.column()), None)
+        finally:
+            self.table_widget.blockSignals(False)
+        self._refresh_formula_tooltips()
+        self._commit_grid_snapshot()
         self.document_modified.emit()
 
     # ==========================================
@@ -952,11 +1016,17 @@ class XLSXEditorWidget(QWidget):
                 QMessageBox.information(self, "안내", "계산할 셀 영역을 먼저 마우스로 드래그하여 선택해주세요.")
             return (0, 0, 0.0, 0.0)
 
+        engine = ExcelFormulaEngine(self._get_raw_cell_text)
         numbers = []
         for it in selected_items:
-            txt = it.text().strip().replace(",", "")
+            val = engine.evaluate_cell(it.row(), it.column())
             try:
-                numbers.append(float(txt))
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    numbers.append(float(val))
+                else:
+                    txt = str(val).strip().replace(",", "")
+                    if txt:
+                        numbers.append(float(txt))
             except ValueError:
                 pass
 
@@ -1054,16 +1124,62 @@ class XLSXEditorWidget(QWidget):
             self.filepath = target_path
             self.save()
 
+    def _build_printable_sheet_document(self):
+        """고해상도 프린터/PDF에서 깨알같이 작아지지 않도록 A4 용지 폭에 맞춘 HTML 표 문서를 생성합니다."""
+        import html as _html
+        from PyQt6.QtGui import QTextDocument
+        engine = ExcelFormulaEngine(self._get_raw_cell_text)
+        max_r, max_c = 0, 0
+        for r in range(self.table_widget.rowCount()):
+            for c in range(self.table_widget.columnCount()):
+                if self._get_raw_cell_text(r, c).strip():
+                    max_r = max(max_r, r + 1)
+                    max_c = max(max_c, c + 1)
+        max_r = max(1, max_r)
+        max_c = max(1, max_c)
+
+        parts = [
+            f"<h2 style='font-family: 맑은 고딕; color: #0F172A;'>{_html.escape(self.current_sheet_name or 'Sheet1')}</h2>",
+            "<table border='1' cellspacing='0' cellpadding='5' style='border-collapse: collapse; width: 100%; font-family: 맑은 고딕; font-size: 9pt;'>",
+            "<tr style='background-color: #E2E8F0; font-weight: bold;'><th></th>",
+        ]
+        for c in range(max_c):
+            parts.append(f"<th>{get_column_letter(c + 1)}</th>")
+        parts.append("</tr>")
+        for r in range(max_r):
+            parts.append(f"<tr><td style='background-color: #F1F5F9; text-align: center; font-weight: bold;'>{r + 1}</td>")
+            for c in range(max_c):
+                raw = self._get_raw_cell_text(r, c)
+                if raw.startswith("="):
+                    disp = format_eval_result(engine.evaluate_cell(r, c))
+                else:
+                    disp = raw
+                parts.append(f"<td style='border: 1px solid #94A3B8; padding: 4px 6px;'>{_html.escape(str(disp))}</td>")
+            parts.append("</tr>")
+        parts.append("</table>")
+
+        doc = QTextDocument()
+        doc.setHtml("".join(parts))
+        return doc
+
+    def _print_sheet_to_printer(self, printer: QPrinter):
+        from PyQt6.QtGui import QPageSize, QPageLayout
+        from PyQt6.QtCore import QMarginsF
+        layout = QPageLayout(QPageSize(QPageSize.PageSizeId.A4), QPageLayout.Orientation.Landscape, QMarginsF(12, 12, 12, 12), QPageLayout.Unit.Millimeter)
+        printer.setPageLayout(layout)
+        doc = self._build_printable_sheet_document()
+        doc.print(printer)
+
     def print_document(self):
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         dlg = QPrintDialog(printer, self)
         if dlg.exec() == QPrintDialog.DialogCode.Accepted:
-            self.table_widget.render(printer)
+            self._print_sheet_to_printer(printer)
 
     def print_preview(self):
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         preview = QPrintPreviewDialog(printer, self)
-        preview.paintRequested.connect(self.table_widget.render)
+        preview.paintRequested.connect(self._print_sheet_to_printer)
         preview.exec()
 
     def export_pdf(self, target_path: Optional[str] = None):
@@ -1074,7 +1190,7 @@ class XLSXEditorWidget(QWidget):
             printer = QPrinter(QPrinter.PrinterMode.HighResolution)
             printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
             printer.setOutputFileName(target_path)
-            self.table_widget.render(printer)
+            self._print_sheet_to_printer(printer)
             QMessageBox.information(self, "내보내기 완료", f"PDF 파일이 성공적으로 생성되었습니다:\n{target_path}")
 
     def open_doc_stats_dialog(self):

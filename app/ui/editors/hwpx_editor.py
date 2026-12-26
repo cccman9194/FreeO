@@ -53,6 +53,7 @@ class HWPXEditorWidget(QWidget):
 
         self.hwpx_doc = HWPXDocument(self.filepath)
         self._undo_stack = []
+        self._tab2_modified = False
         self._init_ui()
         self.load_data()
 
@@ -77,9 +78,11 @@ class HWPXEditorWidget(QWidget):
         self.canvas = A4PageCanvasWidget(edit_tab_widget, is_dark_mode=self.is_dark_theme)
         self.text_edit = self.canvas.editor
         self.text_edit.textChanged.connect(self._on_text_changed)
+        self.canvas.page_setup_changed.connect(self._on_page_setup_changed)
+        self.canvas.page_info_changed.connect(self._on_page_info_changed)
 
         # 서식 툴바
-        self.toolbar = OfficeFormattingToolbar(self.text_edit, edit_tab_widget)
+        self.toolbar = OfficeFormattingToolbar(self.text_edit, edit_tab_widget, is_dark=self.is_dark_theme)
         edit_tab_layout.addWidget(self.toolbar)
         edit_tab_layout.addWidget(self.canvas)
 
@@ -166,6 +169,10 @@ class HWPXEditorWidget(QWidget):
         if not self.hwpx_doc.is_loaded:
             return
 
+        # 문서에 저장된 편집 용지 규격/방향/여백 우선 반영
+        paper_name, is_landscape, margins = self.hwpx_doc.get_page_setup()
+        self.canvas.apply_page_setup(paper_name, is_landscape, margins, emit_signal=False)
+
         rich_html = self.hwpx_doc.to_html(dark_mode=self.is_dark_theme)
         self.text_edit.blockSignals(True)
         self.text_edit.setHtml(rich_html)
@@ -219,16 +226,32 @@ class HWPXEditorWidget(QWidget):
             item = self.table_widget.item(row, col)
             val = item.text() if item else ""
             self.hwpx_doc.update_cell_text(tbl_idx, row, col, val)
+            self._tab2_modified = True
             self.document_modified.emit()
 
-    def _on_text_changed(self):
-        char_count = len(self.text_edit.toPlainText().replace(" ", "").replace("\n", ""))
-        self.lbl_info.setText(
-            f"한컴 HWPX: {len(self.hwpx_doc.paragraphs)}개 문단 | {len(self.hwpx_doc.tables)}개 표 | {char_count:,}자"
-        )
+    def _on_page_setup_changed(self, paper_name: str, is_landscape: bool, margins):
+        self.hwpx_doc.set_page_setup(paper_name, is_landscape, margins)
+        self._notify_status_bar()
+        self.document_modified.emit()
+
+    def _on_page_info_changed(self, cur_page: int, total_pages: int):
+        self._notify_status_bar()
+
+    def _notify_status_bar(self):
         parent_win = self.window()
         if parent_win and hasattr(parent_win, "_update_status_stats"):
             parent_win._update_status_stats()
+
+    def _on_text_changed(self):
+        plain = self.text_edit.toPlainText()
+        char_count = len(plain.replace(" ", "").replace("\n", ""))
+        para_cnt = max(1, self.text_edit.document().blockCount())
+        from PyQt6.QtGui import QTextTable
+        tbl_cnt = sum(1 for f in self.text_edit.document().rootFrame().childFrames() if isinstance(f, QTextTable))
+        self.lbl_info.setText(
+            f"한컴 HWPX: {para_cnt}개 문단 | {tbl_cnt}개 표 | {char_count:,}자 | {self.canvas.get_page_count()}쪽"
+        )
+        self._notify_status_bar()
         self.document_modified.emit()
 
     def _on_tbl_view_add_row(self):
@@ -239,6 +262,7 @@ class HWPXEditorWidget(QWidget):
             self.table_widget.insertRow(target_r)
             self.hwpx_doc.insert_table_row(tbl_idx, target_r)
             self.table_widget.setCurrentCell(target_r, max(0, self.table_widget.currentColumn()))
+            self._tab2_modified = True
             self.document_modified.emit()
 
     def _on_tbl_view_del_row(self):
@@ -248,6 +272,7 @@ class HWPXEditorWidget(QWidget):
             if curr_r >= 0:
                 self.table_widget.removeRow(curr_r)
                 self.hwpx_doc.delete_table_row(tbl_idx, curr_r)
+                self._tab2_modified = True
                 self.document_modified.emit()
 
     def _on_tbl_view_add_col(self):
@@ -258,6 +283,7 @@ class HWPXEditorWidget(QWidget):
             self.table_widget.insertColumn(target_c)
             self.hwpx_doc.insert_table_col(tbl_idx, target_c)
             self.table_widget.setCurrentCell(max(0, self.table_widget.currentRow()), target_c)
+            self._tab2_modified = True
             self.document_modified.emit()
 
     def _on_tbl_view_del_col(self):
@@ -267,6 +293,7 @@ class HWPXEditorWidget(QWidget):
             if curr_c >= 0:
                 self.table_widget.removeColumn(curr_c)
                 self.hwpx_doc.delete_table_col(tbl_idx, curr_c)
+                self._tab2_modified = True
                 self.document_modified.emit()
 
     def _show_tbl_context_menu(self, pos):
@@ -284,6 +311,8 @@ class HWPXEditorWidget(QWidget):
 
     def _on_tab_changed(self, index: int):
         if index == 1:
+            self._tab2_modified = False
+            self.hwpx_doc.set_page_setup(*self.canvas.get_page_setup())
             self.hwpx_doc.sync_from_qtextdocument(self.text_edit.document())
             self.combo_tables.blockSignals(True)
             self.combo_tables.clear()
@@ -292,10 +321,15 @@ class HWPXEditorWidget(QWidget):
             self.combo_tables.blockSignals(False)
             if self.hwpx_doc.tables:
                 self._load_table_data(self.combo_tables.currentIndex() if self.combo_tables.currentIndex() >= 0 else 0)
-        elif index == 0:
+        elif index == 0 and self._tab2_modified:
+            self._tab2_modified = False
             self.text_edit.blockSignals(True)
             self.text_edit.setHtml(self.hwpx_doc.to_html(dark_mode=self.is_dark_theme))
             self.text_edit.blockSignals(False)
+
+    def insert_page_break(self):
+        self.canvas.insert_page_break()
+        self.document_modified.emit()
 
     def insert_date_time(self):
         now_str = datetime.now().strftime("%Y년 %m월 %d일 %H:%M")
@@ -304,8 +338,9 @@ class HWPXEditorWidget(QWidget):
         self.document_modified.emit()
 
     def save(self):
-        """수정 사항을 원래 HWPX 파일에 안전하게 저장합니다."""
+        """수정 사항(편집 용지·여백 포함)을 원래 HWPX 파일에 안전하게 저장합니다."""
         try:
+            self.hwpx_doc.set_page_setup(*self.canvas.get_page_setup())
             self.hwpx_doc.sync_from_qtextdocument(self.text_edit.document())
             self.hwpx_doc.save(self.filepath)
             QMessageBox.information(self, "저장 완료", f"한컴 HWPX 문서가 성공적으로 저장되었습니다:\n{self.filepath}")
@@ -321,21 +356,23 @@ class HWPXEditorWidget(QWidget):
             self.save()
 
     def print_document(self):
-        """Windows 프린터 스풀러로 직접 인쇄 (Ctrl+P)"""
+        """Windows 프린터 스풀러로 편집 용지 규격·여백을 반영해 직접 인쇄 (Ctrl+P)"""
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        self.canvas.configure_printer(printer)
         dlg = QPrintDialog(printer, self)
         if dlg.exec() == QPrintDialog.DialogCode.Accepted:
-            self.text_edit.print(printer)
+            self.canvas.print_to_printer(printer)
 
     def print_preview(self):
-        """인쇄 미리보기 창 호출"""
+        """편집 용지 규격·여백이 반영된 인쇄 미리보기 창 호출"""
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        self.canvas.configure_printer(printer)
         preview = QPrintPreviewDialog(printer, self)
-        preview.paintRequested.connect(self.text_edit.print)
+        preview.paintRequested.connect(self.canvas.print_to_printer)
         preview.exec()
 
     def export_pdf(self, target_path: Optional[str] = None):
-        """원클릭 PDF 내보내기"""
+        """편집 용지 규격·여백을 그대로 반영한 원클릭 PDF 내보내기"""
         if not target_path:
             default_name = os.path.splitext(self.filepath)[0] + ".pdf" if self.filepath else "document.pdf"
             target_path, _ = QFileDialog.getSaveFileName(self, "PDF로 내보내기", default_name, "PDF 문서 (*.pdf)")
@@ -343,7 +380,7 @@ class HWPXEditorWidget(QWidget):
             printer = QPrinter(QPrinter.PrinterMode.HighResolution)
             printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
             printer.setOutputFileName(target_path)
-            self.text_edit.print(printer)
+            self.canvas.print_to_printer(printer)
             QMessageBox.information(self, "내보내기 완료", f"PDF 파일이 성공적으로 생성되었습니다:\n{target_path}")
 
     def insert_image(self):
@@ -442,8 +479,10 @@ class HWPXEditorWidget(QWidget):
     def apply_theme(self, is_dark: bool):
         """다크/라이트 테마 전환 시 문서 원본 색상을 훼손하지 않고 재렌더링합니다."""
         self.is_dark_theme = is_dark
+        self.toolbar.apply_theme(is_dark)
         self.canvas.apply_theme_style(is_dark)
         try:
+            self.hwpx_doc.set_page_setup(*self.canvas.get_page_setup())
             self.hwpx_doc.sync_from_qtextdocument(self.text_edit.document())
             self.text_edit.blockSignals(True)
             self.text_edit.setHtml(self.hwpx_doc.to_html(dark_mode=is_dark))

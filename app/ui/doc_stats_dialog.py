@@ -73,8 +73,15 @@ class DocumentStatisticsDialog(QDialog):
         # 200자 원고지 환산 매수 (공백 포함 글자수 / 200)
         self.wongoji_pages = round(self.char_with_spaces / 200.0, 1)
 
-        # 예상 A4 인쇄 쪽수 (한 페이지당 약 1,500자 기준)
-        self.a4_pages = max(1, round(self.char_with_spaces / 1400.0, 1))
+        # 실제 페이지 수 산출 (편집 용지 캔버스 / PDF / PPTX 실측치 우선 사용)
+        if hasattr(self.editor, "canvas") and hasattr(self.editor.canvas, "get_page_count"):
+            self.a4_pages = self.editor.canvas.get_page_count()
+        elif hasattr(self.editor, "pdf_doc"):
+            self.a4_pages = self.editor.pdf_doc.get_page_count()
+        elif hasattr(self.editor, "pptx_doc"):
+            self.a4_pages = self.editor.pptx_doc.get_slide_count()
+        else:
+            self.a4_pages = max(1, round(self.char_with_spaces / 1400.0, 1))
 
     def _init_ui(self):
         layout = QVBoxLayout(self)

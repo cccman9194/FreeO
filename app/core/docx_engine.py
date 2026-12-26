@@ -14,8 +14,9 @@ import os
 import tempfile
 from typing import List, Dict, Optional, Tuple, Any
 from docx import Document
-from docx.shared import Pt, Inches, RGBColor
+from docx.shared import Pt, Inches, Mm, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.section import WD_ORIENT
 from docx.table import Table as DocxTable
 from docx.text.paragraph import Paragraph as DocxParagraph
 from docx.oxml.ns import qn
@@ -57,6 +58,60 @@ class DOCXDocument:
         self.filepath = filepath
         self.doc = Document(filepath)
         self.is_loaded = True
+
+    def get_page_setup(self):
+        """Word 문서 첫 번째 섹션에서 용지 규격, 방향, 여백(mm)을 읽어 반환합니다."""
+        try:
+            from core.hwp_spec import PageMargins, match_paper_name, get_standard_margins
+        except ImportError:
+            from app.core.hwp_spec import PageMargins, match_paper_name, get_standard_margins
+
+        if not self.doc or not self.doc.sections:
+            return "A4", False, get_standard_margins("public_default")
+
+        sec = self.doc.sections[0]
+        w_mm = round(sec.page_width.mm, 1) if sec.page_width else 210.0
+        h_mm = round(sec.page_height.mm, 1) if sec.page_height else 297.0
+        paper_name, is_landscape = match_paper_name(w_mm, h_mm)
+        if sec.orientation == WD_ORIENT.LANDSCAPE:
+            is_landscape = True
+        margins = PageMargins(
+            name="문서 설정",
+            top_mm=round(sec.top_margin.mm, 1) if sec.top_margin else 20.0,
+            bottom_mm=round(sec.bottom_margin.mm, 1) if sec.bottom_margin else 15.0,
+            left_mm=round(sec.left_margin.mm, 1) if sec.left_margin else 30.0,
+            right_mm=round(sec.right_margin.mm, 1) if sec.right_margin else 30.0,
+            header_mm=round(sec.header_distance.mm, 1) if sec.header_distance else 15.0,
+            footer_mm=round(sec.footer_distance.mm, 1) if sec.footer_distance else 15.0,
+            gutter_mm=round(sec.gutter.mm, 1) if sec.gutter else 0.0,
+        )
+        return paper_name, is_landscape, margins
+
+    @staticmethod
+    def _apply_page_setup_to_doc(docx_obj: Document, page_setup=None):
+        """Document의 기본 섹션에 A4(또는 사용자 지정) 용지 규격, 방향, 여백(mm)을 기록합니다."""
+        try:
+            from core.hwp_spec import get_paper_dimensions_mm, get_standard_margins
+        except ImportError:
+            from app.core.hwp_spec import get_paper_dimensions_mm, get_standard_margins
+
+        if page_setup:
+            paper_name, is_landscape, margins = page_setup
+        else:
+            paper_name, is_landscape, margins = "A4", False, get_standard_margins("public_default")
+
+        w_mm, h_mm = get_paper_dimensions_mm(paper_name, is_landscape)
+        sec = docx_obj.sections[0]
+        sec.orientation = WD_ORIENT.LANDSCAPE if is_landscape else WD_ORIENT.PORTRAIT
+        sec.page_width = Mm(w_mm)
+        sec.page_height = Mm(h_mm)
+        sec.top_margin = Mm(margins.top_mm)
+        sec.bottom_margin = Mm(margins.bottom_mm)
+        sec.left_margin = Mm(margins.left_mm)
+        sec.right_margin = Mm(margins.right_mm)
+        sec.header_distance = Mm(margins.header_mm)
+        sec.footer_distance = Mm(margins.footer_mm)
+        sec.gutter = Mm(margins.gutter_mm)
 
     @property
     def tables(self):
@@ -167,29 +222,31 @@ class DOCXDocument:
                     )
 
                 content = "".join(runs_html)
+                has_pb = bool(p.paragraph_format.page_break_before)
+                pb_style = "page-break-before: always; " if has_pb else ""
                 if not content.strip():
-                    html_blocks.append('<p style="line-height: 1.6; margin: 4px 0;"><br/></p>')
+                    html_blocks.append(f'<p style="{pb_style}line-height: 1.6; margin: 4px 0;"><br/></p>')
                     continue
 
                 if "heading 1" in style_name or "title" in style_name:
                     h_col = "#60A5FA" if dark_mode else "#1E3A8A"
                     html_blocks.append(
-                        f'<h1 style="text-align: {align}; color: {h_col}; font-family: \'맑은 고딕\'; margin: 12px 0 6px 0;">{content}</h1>'
+                        f'<h1 style="{pb_style}text-align: {align}; color: {h_col}; font-family: \'맑은 고딕\'; margin: 12px 0 6px 0;">{content}</h1>'
                     )
                 elif "heading 2" in style_name:
                     h_col = "#93C5FD" if dark_mode else "#1D4ED8"
                     html_blocks.append(
-                        f'<h2 style="text-align: {align}; color: {h_col}; font-family: \'맑은 고딕\'; margin: 10px 0 4px 0;">{content}</h2>'
+                        f'<h2 style="{pb_style}text-align: {align}; color: {h_col}; font-family: \'맑은 고딕\'; margin: 10px 0 4px 0;">{content}</h2>'
                     )
                 elif "heading 3" in style_name:
                     h_col = "#BAE6FD" if dark_mode else "#2563EB"
                     html_blocks.append(
-                        f'<h3 style="text-align: {align}; color: {h_col}; font-family: \'맑은 고딕\'; margin: 8px 0 4px 0;">{content}</h3>'
+                        f'<h3 style="{pb_style}text-align: {align}; color: {h_col}; font-family: \'맑은 고딕\'; margin: 8px 0 4px 0;">{content}</h3>'
                     )
                 elif "list bullet" in style_name:
-                    html_blocks.append(f'<ul><li style="text-align: {align}; line-height: 1.6; margin: 3px 0;">{content}</li></ul>')
+                    html_blocks.append(f'<ul><li style="{pb_style}text-align: {align}; line-height: 1.6; margin: 3px 0;">{content}</li></ul>')
                 else:
-                    html_blocks.append(f'<p style="text-align: {align}; line-height: 1.6; margin: 6px 0;">{content}</p>')
+                    html_blocks.append(f'<p style="{pb_style}text-align: {align}; line-height: 1.6; margin: 6px 0;">{content}</p>')
 
             elif tag.endswith('}tbl'):
                 tbl = DocxTable(child, self.doc)
@@ -303,16 +360,18 @@ class DOCXDocument:
         cells[col_idx].text = new_text
         return True
 
-    def save_from_qtextdocument(self, text_doc, filepath: Optional[str] = None):
-        """QTextDocument의 문단, 헤딩, 서식, 이미지/차트(<img>), 표(Table)를 순서대로 무손실 저장합니다."""
+    def save_from_qtextdocument(self, text_doc, filepath: Optional[str] = None, page_setup=None):
+        """QTextDocument의 문단, 헤딩, 서식, 쪽 나누기, 이미지/차트(<img>), 표(Table) 및 용지/여백을 무손실 저장합니다."""
         target = filepath or self.filepath
         if not target:
             raise ValueError("저장할 파일 경로가 없습니다.")
 
-        from PyQt6.QtGui import QTextTable, QTextCharFormat, QTextCursor
+        from PyQt6.QtGui import QTextTable, QTextCharFormat, QTextCursor, QTextFormat
         from PyQt6.QtCore import Qt
 
         new_doc = Document()
+        self._apply_page_setup_to_doc(new_doc, page_setup=page_setup)
+        prop_pb = int(QTextFormat.Property.UserProperty) + 102
         root = text_doc.rootFrame()
         it = root.begin()
 
@@ -357,10 +416,15 @@ class DOCXDocument:
                         break
                     b_check += 1
 
+                is_pb = bool(fmt.property(prop_pb)) or bool(fmt.pageBreakPolicy() & QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore)
                 if head_level > 0 and not has_image and text.strip():
-                    new_doc.add_heading(text, level=min(head_level, 3))
-                elif text.strip() or has_image or b.length() > 1:
+                    h_p = new_doc.add_heading(text, level=min(head_level, 3))
+                    if is_pb:
+                        h_p.paragraph_format.page_break_before = True
+                elif text.strip() or has_image or b.length() > 1 or is_pb:
                     p = new_doc.add_paragraph()
+                    if is_pb:
+                        p.paragraph_format.page_break_before = True
                     align = fmt.alignment()
                     if align & Qt.AlignmentFlag.AlignHCenter:
                         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -435,6 +499,7 @@ class DOCXDocument:
     def create_blank(cls, output_path: str, title: str = "새 Word 문서") -> "DOCXDocument":
         inst = cls()
         inst.doc = Document()
+        cls._apply_page_setup_to_doc(inst.doc, None)
         inst.add_heading(title, level=0)
         inst.add_paragraph("여기에 내용을 입력하세요.")
         inst.save(output_path)

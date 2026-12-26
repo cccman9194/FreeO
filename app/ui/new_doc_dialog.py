@@ -148,24 +148,61 @@ class NewDocumentDialog(QDialog):
         path = self.edit_path.text().strip()
         title = self.edit_title.text().strip() or "새 문서"
         fmt_id = self.btn_group.checkedId()
+        tpl_idx = self.combo_template.currentIndex()
 
         if not path:
             QMessageBox.warning(self, "경고", "저장할 경로를 지정하십시오.")
             return
 
+        tpl_paras = []
+        tpl_table = None
+        if tpl_idx == 1:  # 표준 공문서 / 기획서
+            tpl_paras = [
+                "1. 추진 배경 및 목적",
+                "가. 본 기획안의 추진 배경과 핵심 목표를 기술합니다.",
+                "2. 세부 추진 계획",
+                "가. 단계별 일정 및 담당 부서별 실행 방안을 정리합니다.",
+                "3. 기대 효과 및 향후 일정",
+            ]
+            tpl_table = (["구분", "주요 내용", "담당", "일정"], [["1단계", "기초 조사 및 설계", "기획팀", "1주차"], ["2단계", "본격 추진 및 점검", "운영팀", "2~3주차"]])
+        elif tpl_idx == 2:  # 행사 / 북페어 안내 및 신청서
+            tpl_paras = [
+                "1. 행사 개요",
+                "일시: 2026년 월 일(요일) 10:00 ~ 17:00",
+                "장소: 본관 대강당",
+                "2. 참가 신청서",
+            ]
+            tpl_table = (["항목", "기재 내용"], [["성명 / 소속", ""], ["연락처 / 이메일", ""], ["참가 부문", ""]])
+
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            
+
             if fmt_id == 0:  # HWPX
-                HWPXDocument.create_blank(path, title=title)
+                doc = HWPXDocument.create_blank(path, title=title)
+                if tpl_paras:
+                    for line in tpl_paras:
+                        doc.add_paragraph(line, is_heading=line.startswith(("1.", "2.", "3.")), heading_level=2 if line.startswith(("1.", "2.", "3.")) else 0)
+                    if tpl_table:
+                        doc.add_table(tpl_table[0], tpl_table[1])
+                    doc.save(path)
             elif fmt_id == 1:  # DOCX
-                DOCXDocument.create_blank(path, title=title)
+                doc = DOCXDocument.create_blank(path, title=title)
+                if tpl_paras:
+                    for line in tpl_paras:
+                        if line.startswith(("1.", "2.", "3.")):
+                            doc.add_heading(line, level=2)
+                        else:
+                            doc.add_paragraph(line)
+                    if tpl_table:
+                        doc.add_table(tpl_table[0], tpl_table[1])
+                    doc.save(path)
             elif fmt_id == 2:  # XLSX
                 XLSXDocument.create_blank(path, sheet_name="기본시트")
             elif fmt_id == 3:  # PPTX
                 PPTXDocument.create_blank(path, title=title)
             elif fmt_id == 4:  # PDF
-                PDFDocument.create_blank(path, title=title)
+                tbl_arg = [[tpl_table[0]] + tpl_table[1]] if tpl_table else None
+                PDFDocument.create_blank(path, title=title, content_paras=tpl_paras or None, tables=tbl_arg)
 
             self.created_filepath = path
             self.accept()

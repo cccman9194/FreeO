@@ -122,11 +122,12 @@ except ImportError:
 
 
 class SlideShowDialog(QDialog):
-    """F5 전체화면 슬라이드 쇼 프레젠테이션 창 (선택 테마 적용)"""
+    """F5 전체화면 슬라이드 쇼 프레젠테이션 창 (선택 테마 + 임베드 이미지 지원)"""
 
-    def __init__(self, slides_data, start_index=0, theme_name="모던 다크 네이비", parent=None):
+    def __init__(self, slides_data, start_index=0, theme_name="모던 다크 네이비", slide_images=None, parent=None):
         super().__init__(parent)
         self.slides = slides_data
+        self.slide_images = slide_images or {}
         self.idx = start_index
         t = SLIDE_THEMES.get(theme_name, SLIDE_THEMES["모던 다크 네이비"])
         self.setWindowTitle("Free Office 슬라이드 쇼")
@@ -135,7 +136,7 @@ class SlideShowDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(60, 60, 60, 60)
-        layout.setSpacing(30)
+        layout.setSpacing(24)
 
         self.lbl_num = QLabel()
         self.lbl_num.setStyleSheet(f"color: {t['accent']}; font-size: 14pt; font-weight: bold;")
@@ -146,11 +147,18 @@ class SlideShowDialog(QDialog):
         self.lbl_title.setStyleSheet(f"font-size: 32pt; font-weight: bold; color: {t['title']};")
         layout.addWidget(self.lbl_title)
 
+        body_row = QHBoxLayout()
         self.lbl_content = QLabel()
         self.lbl_content.setWordWrap(True)
+        self.lbl_content.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.lbl_content.setStyleSheet(f"font-size: 20pt; line-height: 1.6; color: {t['body']};")
-        layout.addWidget(self.lbl_content)
-        layout.addStretch()
+        body_row.addWidget(self.lbl_content, 3)
+
+        self.lbl_image = QLabel()
+        self.lbl_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_image.hide()
+        body_row.addWidget(self.lbl_image, 2)
+        layout.addLayout(body_row, 1)
 
         lbl_hint = QLabel("[Space / ➔]: 다음 슬라이드 | [Backspace / ⬅️]: 이전 슬라이드 | [ESC]: 슬라이드 쇼 종료")
         lbl_hint.setStyleSheet("color: #64748B; font-size: 11pt;")
@@ -165,6 +173,14 @@ class SlideShowDialog(QDialog):
         self.lbl_num.setText(f"SLIDE {self.idx + 1} / {len(self.slides)}")
         self.lbl_title.setText(s.get("title", ""))
         self.lbl_content.setText(s.get("content", ""))
+        img_p = self.slide_images.get(self.idx, "")
+        if img_p and os.path.isfile(img_p):
+            pix = QPixmap(img_p)
+            if not pix.isNull():
+                self.lbl_image.setPixmap(pix.scaled(520, 420, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                self.lbl_image.show()
+                return
+        self.lbl_image.hide()
 
     def keyPressEvent(self, event):
         k = event.key()
@@ -385,6 +401,9 @@ class PPTXEditorWidget(QWidget):
         if not self.pptx_doc.is_loaded:
             return
 
+        # PPTX 내부에 이미 포함된 이미지 추출하여 미리보기/슬라이드쇼 연동
+        self._extract_existing_slide_images()
+
         slides = self.pptx_doc.get_slides_info()
         self.list_slides.blockSignals(True)
         self.list_slides.clear()
@@ -401,6 +420,32 @@ class PPTXEditorWidget(QWidget):
             self._load_slide_detail(curr)
 
         self.lbl_info.setText(f"MS PowerPoint: 총 {len(slides)}장 슬라이드")
+
+    def _extract_existing_slide_images(self):
+        """열린 PPTX 파일의 각 슬라이드에 내장된 첫 번째 이미지를 캐시 폴더에 복원합니다."""
+        if not self.pptx_doc.prs:
+            return
+        import hashlib, tempfile
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+        cache_dir = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "FreeOffice", "media_cache")
+        os.makedirs(cache_dir, exist_ok=True)
+        for idx, slide in enumerate(self.pptx_doc.prs.slides):
+            if idx in self._slide_images and os.path.isfile(self._slide_images[idx]):
+                continue
+            for shape in slide.shapes:
+                if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+                    try:
+                        blob = shape.image.blob
+                        ext = "." + (shape.image.ext or "png").lstrip(".")
+                        h = hashlib.sha1(blob).hexdigest()[:12]
+                        out_p = os.path.join(cache_dir, f"pptx_{h}{ext}")
+                        if not os.path.exists(out_p):
+                            with open(out_p, "wb") as f:
+                                f.write(blob)
+                        self._slide_images[idx] = out_p
+                        break
+                    except Exception:
+                        pass
 
     def _refresh_slide_preview(self):
         total = max(1, self.pptx_doc.get_slide_count())
@@ -481,6 +526,10 @@ class PPTXEditorWidget(QWidget):
         idx = self.current_slide_idx
         if idx > 0:
             if self.pptx_doc.move_slide(idx, idx - 1):
+                img_a = self._slide_images.pop(idx, None)
+                img_b = self._slide_images.pop(idx - 1, None)
+                if img_a: self._slide_images[idx - 1] = img_a
+                if img_b: self._slide_images[idx] = img_b
                 self.current_slide_idx = idx - 1
                 self.load_data()
                 self.list_slides.setCurrentRow(self.current_slide_idx)
@@ -491,6 +540,10 @@ class PPTXEditorWidget(QWidget):
         total = self.pptx_doc.get_slide_count()
         if 0 <= idx < total - 1:
             if self.pptx_doc.move_slide(idx, idx + 1):
+                img_a = self._slide_images.pop(idx, None)
+                img_b = self._slide_images.pop(idx + 1, None)
+                if img_a: self._slide_images[idx + 1] = img_a
+                if img_b: self._slide_images[idx] = img_b
                 self.current_slide_idx = idx + 1
                 self.load_data()
                 self.list_slides.setCurrentRow(self.current_slide_idx)
@@ -501,10 +554,19 @@ class PPTXEditorWidget(QWidget):
         if total <= 1:
             QMessageBox.warning(self, "삭제 불가", "슬라이드가 최소 1장 이상 있어야 합니다.")
             return
-        
-        ok = self.pptx_doc.remove_slide(self.current_slide_idx)
+
+        del_idx = self.current_slide_idx
+        ok = self.pptx_doc.remove_slide(del_idx)
         if ok:
-            new_idx = min(self.current_slide_idx, self.pptx_doc.get_slide_count() - 1)
+            # 삭제된 인덱스 이후의 이미지 매핑 재정렬
+            new_imgs = {}
+            for k, v in self._slide_images.items():
+                if k < del_idx:
+                    new_imgs[k] = v
+                elif k > del_idx:
+                    new_imgs[k - 1] = v
+            self._slide_images = new_imgs
+            new_idx = min(del_idx, self.pptx_doc.get_slide_count() - 1)
             self.current_slide_idx = new_idx
             self.load_data()
             self.list_slides.setCurrentRow(new_idx)
@@ -515,7 +577,13 @@ class PPTXEditorWidget(QWidget):
         if not slides:
             QMessageBox.information(self, "안내", "표시할 슬라이드가 없습니다.")
             return
-        dlg = SlideShowDialog(slides, start_index=self.current_slide_idx, theme_name=self.current_theme_name, parent=self)
+        dlg = SlideShowDialog(
+            slides,
+            start_index=self.current_slide_idx,
+            theme_name=self.current_theme_name,
+            slide_images=self._slide_images,
+            parent=self,
+        )
         dlg.exec()
 
     # ==========================================
@@ -546,45 +614,65 @@ class PPTXEditorWidget(QWidget):
             QMessageBox.information(self, "내보내기 완료", f"PDF 파일이 성공적으로 생성되었습니다:\n{target_path}")
 
     def _render_slides_to_printer(self, printer: QPrinter):
+        from PyQt6.QtGui import QPageSize, QPageLayout
+        from PyQt6.QtCore import QMarginsF
+        printer.setPageLayout(QPageLayout(QPageSize(QPageSize.PageSizeId.A4), QPageLayout.Orientation.Landscape, QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter))
         painter = QPainter(printer)
         slides = self.pptx_doc.get_slides_info()
         rect = printer.pageRect(QPrinter.Unit.DevicePixel)
+        t = SLIDE_THEMES.get(self.current_theme_name, SLIDE_THEMES["모던 다크 네이비"])
+
+        rw, rh = rect.width(), rect.height()
+        pad = int(min(rw, rh) * 0.04)
 
         for idx, s in enumerate(slides):
             if idx > 0:
                 printer.newPage()
 
-            # 슬라이드 유인물 카드 디자인
-            painter.setPen(QColor("#475569"))
-            painter.setBrush(QColor("#0F172A"))
-            card_rect = rect.adjusted(30, 30, -30, -30).toRect()
-            painter.drawRoundedRect(card_rect, 16, 16)
+            card_rect = rect.adjusted(pad, pad, -pad, -pad)
+            cw, ch = card_rect.width(), card_rect.height()
+            cx, cy = card_rect.left(), card_rect.top()
 
-            # 상단 슬라이드 번호 배지
-            painter.setPen(QColor("#818CF8"))
-            f_num = QFont("맑은 고딕", 12, QFont.Weight.Bold)
-            painter.setFont(f_num)
-            painter.drawText(int(card_rect.left() + 30), int(card_rect.top() + 45), f"SLIDE {idx + 1} / {len(slides)}")
+            painter.setPen(QPen(QColor(t["border"]), max(2, int(ch * 0.004))))
+            painter.setBrush(QColor(t["card"]))
+            painter.drawRoundedRect(card_rect, ch * 0.02, ch * 0.02)
 
-            # 슬라이드 제목
-            painter.setPen(QColor("#FFFFFF"))
-            f_title = QFont("맑은 고딕", 22, QFont.Weight.Bold)
-            painter.setFont(f_title)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(t["accent"]))
+            painter.drawRect(QRectF(cx, cy, cw, ch * 0.015))
+
+            inner_pad = cw * 0.05
+            painter.setPen(QColor(t["accent"]))
+            painter.setFont(QFont("맑은 고딕", 11, QFont.Weight.Bold))
+            painter.drawText(QRectF(cx + inner_pad, cy + ch * 0.05, cw - inner_pad * 2, ch * 0.06), Qt.AlignmentFlag.AlignLeft, f"SLIDE {idx + 1} / {len(slides)}")
+
+            painter.setPen(QColor(t["title"]))
+            painter.setFont(QFont("맑은 고딕", 22, QFont.Weight.Bold))
             title_text = s.get("title", f"슬라이드 {idx + 1}")
-            painter.drawText(int(card_rect.left() + 30), int(card_rect.top() + 70), int(card_rect.width() - 60), 50,
-                             int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), title_text)
+            painter.drawText(QRectF(cx + inner_pad, cy + ch * 0.12, cw - inner_pad * 2, ch * 0.16), int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), title_text)
 
-            # 구분선
-            painter.setPen(QColor("#334155"))
-            painter.drawLine(int(card_rect.left() + 30), int(card_rect.top() + 130), int(card_rect.right() - 30), int(card_rect.top() + 130))
+            div_y = cy + ch * 0.30
+            painter.setPen(QPen(QColor(t["border"]), max(1, int(ch * 0.002))))
+            painter.drawLine(int(cx + inner_pad), int(div_y), int(cx + cw - inner_pad), int(div_y))
 
-            # 본문 내용
-            painter.setPen(QColor("#E2E8F0"))
-            f_body = QFont("맑은 고딕", 14)
-            painter.setFont(f_body)
-            body_text = s.get("content", "")
-            painter.drawText(int(card_rect.left() + 30), int(card_rect.top() + 150), int(card_rect.width() - 60), int(card_rect.height() - 180),
-                             int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), body_text)
+            img_path = self._slide_images.get(idx, "")
+            has_img = bool(img_path and os.path.isfile(img_path))
+            body_w = (cw - inner_pad * 2) * (0.55 if has_img else 1.0)
+
+            painter.setPen(QColor(t["body"]))
+            painter.setFont(QFont("맑은 고딕", 13))
+            painter.drawText(
+                QRectF(cx + inner_pad, div_y + ch * 0.04, body_w, ch * 0.60),
+                int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
+                s.get("content", ""),
+            )
+
+            if has_img:
+                pix = QPixmap(img_path)
+                if not pix.isNull():
+                    img_box = QRectF(cx + inner_pad + body_w + cw * 0.03, div_y + ch * 0.04, (cw - inner_pad * 2) * 0.40, ch * 0.58)
+                    scaled = pix.scaled(int(img_box.width()), int(img_box.height()), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    painter.drawPixmap(int(img_box.left()), int(img_box.top()), scaled)
 
         painter.end()
 

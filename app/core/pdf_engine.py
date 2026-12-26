@@ -213,9 +213,18 @@ class PDFDocument:
                 self.doc.save(target, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
                 return
             except Exception:
-                pass
+                # 페이지 삭제/병합 등으로 incremental 저장 불가 시 안전하게 임시 파일 저장 후 원자적 교체
+                import shutil
+                tmp_path = target + ".tmp_save.pdf"
+                self.doc.save(tmp_path, garbage=3, deflate=True)
+                self.doc.close()
+                shutil.move(tmp_path, target)
+                self.doc = fitz.open(target)
+                self.is_loaded = True
+                self.filepath = target
+                return
 
-        # 다른 이름으로 저장하거나 증분 저장이 불가한 경우 전체 압축 저장
+        # 다른 이름으로 저장 시 전체 압축 저장
         self.doc.save(target, garbage=3, deflate=True)
         self.filepath = target
 

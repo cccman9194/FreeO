@@ -497,6 +497,181 @@ def main_test():
                 sp_doc.close()
             run_test("v3.0 Adobe PDF 썸네일 · 메모 주석 · 병합 · 분할 검증", test_pdf_v3)
 
+            print("\n=== [9] v3.1 편집 용지·여백·다중 페이지 분할·전 포맷 회귀 심층 검증 ===", flush=True)
+            from app.core.hwp_spec import PageMargins, STANDARD_MARGINS, mm_to_px
+            import fitz as _fitz
+
+            # 9-1. 편집 용지 A4/B5/가로 + 비대칭 4면 여백 + 1:1 눈금자 정렬 실측 검증
+            def test_page_setup_and_margins():
+                orig_pub_left = STANDARD_MARGINS["public_default"].left_mm
+                p_hwpx = os.path.join(temp_dir, "page_layout_test.hwpx")
+                HWPXDocument.create_blank(p_hwpx, "용지 규격 실측 검증")
+                win.open_file(p_hwpx)
+                ed = win._get_active_editor()
+                c = ed.canvas
+
+                # A4 세로 + 비대칭 여백 (좌15 + 제본5 = 20mm, 우40mm, 상10+머리5=15mm, 하20+꼬리10=30mm)
+                m_custom = PageMargins("테스트", top_mm=10.0, bottom_mm=20.0, left_mm=15.0, right_mm=40.0, header_mm=5.0, footer_mm=10.0, gutter_mm=5.0)
+                c.apply_page_setup("A4", False, m_custom, emit_signal=True)
+                app.processEvents()
+
+                exp_w = mm_to_px(210.0)
+                exp_left = mm_to_px(20.0)
+                exp_right = mm_to_px(40.0)
+                exp_top = mm_to_px(15.0)
+                exp_body_w = exp_w - exp_left - exp_right
+
+                assert_true(c.editor.width() == exp_w, f"A4 세로 폭 불일치: {c.editor.width()} != {exp_w}")
+                assert_true(c.ruler.width() == exp_w, f"눈금자 폭 1:1 불일치: {c.ruler.width()} != {exp_w}")
+                b0 = c.editor.document().findBlockByNumber(0)
+                r0 = c.editor.document().documentLayout().blockBoundingRect(b0)
+                assert_true(abs(r0.left() - exp_left) <= 1.5, f"좌측+제본 여백 미반영: {r0.left()} != {exp_left}")
+                assert_true(abs(r0.top() - exp_top) <= 1.5, f"상단+머리말 여백 미반영: {r0.top()} != {exp_top}")
+                assert_true(abs(r0.width() - exp_body_w) <= 2.0, f"우측 여백 미반영(본문폭): {r0.width()} != {exp_body_w}")
+
+                # 가로(Landscape) 전환 검증
+                c.apply_page_setup("A4", True, m_custom, emit_signal=True)
+                app.processEvents()
+                exp_land_w = mm_to_px(297.0)
+                assert_true(c.editor.width() == exp_land_w, f"A4 가로 폭 불일치: {c.editor.width()} != {exp_land_w}")
+                assert_true(c.ruler.width() == exp_land_w, f"가로 눈금자 폭 불일치: {c.ruler.width()} != {exp_land_w}")
+                assert_true(STANDARD_MARGINS["public_default"].left_mm == orig_pub_left, "전역 STANDARD_MARGINS 오염됨!")
+            run_test("v3.1 A4 세로/가로·비대칭 4면 여백·제본·눈금자 1:1 픽셀 실측 검증", test_page_setup_and_margins)
+
+            # 9-2. 실시간 다중 페이지 자동 분할 + 강제 쪽 나누기(Ctrl+Enter) + 페이지 갭 미침범 검증
+            def test_multipage_pagination():
+                ed = win._get_active_editor()
+                c = ed.canvas
+                m_std = PageMargins("표준", top_mm=20.0, bottom_mm=15.0, left_mm=30.0, right_mm=30.0, header_mm=15.0, footer_mm=15.0, gutter_mm=0.0)
+                c.apply_page_setup("A4", False, m_std, emit_signal=True)
+
+                # 75개 문단 주입 -> 최소 2~3페이지 이상 자동 분할 확인
+                lines_html = "".join(f"<p>다중 페이지 자동 분할 검증 문단 번호 {i + 1}: 한컴/MS Word 규격 A4 페이지 분할 테스트입니다.</p>" for i in range(75))
+                c.editor.setHtml(lines_html)
+                app.processEvents()
+
+                p_cnt = c.get_page_count()
+                assert_true(p_cnt >= 2, f"다중 페이지 분할 실패: 여전히 {p_cnt}쪽")
+                page_h = mm_to_px(297.0)
+                stride = page_h + 28
+                exp_total_h = p_cnt * page_h + (p_cnt - 1) * 28
+                assert_true(c.editor.height() == exp_total_h, f"캔버스 총 높이 불일치: {c.editor.height()} != {exp_total_h}")
+
+                # 모든 문단이 페이지 간격(Desk Gap)을 침범하지 않고 페이지 본문 영역 안에 배치되었는지 검증
+                layout = c.editor.document().documentLayout()
+                top_m = mm_to_px(35.0)
+                bot_m = mm_to_px(30.0)
+                blk = c.editor.document().begin()
+                while blk.isValid():
+                    rc = layout.blockBoundingRect(blk)
+                    k = int(rc.top() // stride)
+                    local_top = rc.top() - k * stride
+                    local_bot = rc.bottom() - k * stride
+                    assert_true(local_top >= top_m - 2.0, f"문단 {blk.blockNumber()} 상단 여백 침범: {local_top} < {top_m}")
+                    assert_true(local_bot <= page_h - bot_m + 3.0, f"문단 {blk.blockNumber()} 하단 여백/갭 침범: {local_bot} > {page_h - bot_m}")
+                    blk = blk.next()
+
+                # 강제 쪽 나누기(Ctrl+Enter)로 페이지 1장 추가 확인
+                cur = c.editor.textCursor()
+                cur.movePosition(cur.MoveOperation.End)
+                c.editor.setTextCursor(cur)
+                before_pb = c.get_page_count()
+                c.insert_page_break()
+                c.editor.insertPlainText("강제 쪽 나누기 이후 새 페이지 문단")
+                c.editor.repaginate(join_undo=True)
+                app.processEvents()
+                assert_true(c.get_page_count() == before_pb + 1, f"강제 쪽 나누기 미반영: {before_pb} -> {c.get_page_count()}")
+            run_test("v3.1 자동 다중 페이지 분할 · 갭 미침범 · 강제 쪽 나누기(Ctrl+Enter) 검증", test_multipage_pagination)
+
+            # 9-3. HWPX & DOCX 용지/여백 왕복 저장 + PDF 내보내기 규격/쪽수 일치 검증
+            def test_page_setup_roundtrip_and_pdf():
+                # HWPX B5 가로 + 사용자 여백 저장 -> 재로드 -> PDF 내보내기
+                hwpx_ps = os.path.join(temp_dir, "b5_landscape.hwpx")
+                HWPXDocument.create_blank(hwpx_ps, "B5 가로 테스트")
+                win.open_file(hwpx_ps)
+                he = win._get_active_editor()
+                m_b5 = PageMargins("B5커스텀", top_mm=12.0, bottom_mm=18.0, left_mm=22.0, right_mm=28.0, header_mm=8.0, footer_mm=8.0, gutter_mm=5.0)
+                he.canvas.apply_page_setup("B5", True, m_b5, emit_signal=True)
+                he.canvas.insert_page_break()
+                he.text_edit.insertPlainText("B5 2페이지 본문")
+                he.save()
+
+                re_h = HWPXDocument(hwpx_ps)
+                pn, land, rm = re_h.get_page_setup()
+                assert_true(pn == "B5" and land is True, f"HWPX 용지/방향 복원 실패: {pn}, {land}")
+                assert_true(abs(rm.left_mm - 22.0) < 0.3 and abs(rm.right_mm - 28.0) < 0.3 and abs(rm.top_mm - 12.0) < 0.3, f"HWPX 여백 복원 실패: {rm}")
+
+                pdf_b5 = os.path.join(temp_dir, "b5_landscape.pdf")
+                he.export_pdf(pdf_b5)
+                fdoc = _fitz.open(pdf_b5)
+                assert_true(len(fdoc) >= 2, f"HWPX PDF 다중 페이지 출력 실패: {len(fdoc)}쪽")
+                assert_true(fdoc[0].rect.width > fdoc[0].rect.height, "HWPX 가로 방향 PDF 미반영!")
+                fdoc.close()
+
+                # DOCX A4 가로 + 사용자 여백 저장 -> 재로드 -> PDF 내보내기
+                docx_ps = os.path.join(temp_dir, "a4_land.docx")
+                DOCXDocument.create_blank(docx_ps, "Word 가로 테스트")
+                win.open_file(docx_ps)
+                de = win._get_active_editor()
+                m_w = PageMargins("Word커스텀", top_mm=15.0, bottom_mm=20.0, left_mm=25.0, right_mm=35.0, header_mm=10.0, footer_mm=10.0, gutter_mm=0.0)
+                de.canvas.apply_page_setup("A4", True, m_w, emit_signal=True)
+                de.canvas.insert_page_break()
+                de.text_edit.insertPlainText("Word 2페이지 본문")
+                de.save()
+
+                re_d = DOCXDocument(docx_ps)
+                dpn, dland, drm = re_d.get_page_setup()
+                assert_true(dpn == "A4" and dland is True, f"DOCX 용지/방향 복원 실패: {dpn}, {dland}")
+                assert_true(abs(drm.left_mm - 25.0) < 0.5 and abs(drm.right_mm - 35.0) < 0.5, f"DOCX 여백 복원 실패: {drm}")
+
+                pdf_w = os.path.join(temp_dir, "a4_land_word.pdf")
+                de.export_pdf(pdf_w)
+                fwdoc = _fitz.open(pdf_w)
+                assert_true(len(fwdoc) >= 2 and fwdoc[0].rect.width > fwdoc[0].rect.height, "DOCX PDF 다중 페이지/가로 미반영!")
+                fwdoc.close()
+            run_test("v3.1 HWPX/DOCX 용지·여백·쪽나누기 왕복 저장 및 PDF 규격 일치 검증", test_page_setup_roundtrip_and_pdf)
+
+            # 9-4. 서식 지우기 + Excel 행삽입 수식좌표/Undo/QuickCalc/PDF + PDF 동일파일 덮어쓰기 저장 검증
+            def test_multi_office_fixes():
+                # 서식 지우기 검증
+                de = win._get_active_editor()
+                win._clear_formatting()
+
+                # Excel 행 삽입 시 수식 좌표 유지, Undo 복원, 수식 셀 QuickCalc, PDF 출력
+                xl_p = os.path.join(temp_dir, "fix_excel.xlsx")
+                XLSXDocument.create_blank(xl_p)
+                win.open_file(xl_p)
+                xe = win._get_active_editor()
+                xe.table_widget.setCurrentCell(0, 0)
+                xe.insert_row_above()
+                assert_true((2, 4) in xe._raw_formulas, f"Excel 행 삽입 후 수식 좌표 미갱신: {xe._raw_formulas}")
+                xe.undo()
+                assert_true((1, 4) in xe._raw_formulas, "Excel 행 삽입 Undo 후 수식 좌표 미복원")
+                xe.table_widget.selectAll()
+                _, num_cnt, total_sum, _ = xe._calc_selection_sum(show_dialog=False)
+                assert_true(total_sum >= 500000, f"Excel QuickCalc 수식 셀 합산 누락: {total_sum}")
+                xl_pdf = os.path.join(temp_dir, "fix_excel.pdf")
+                xe.export_pdf(xl_pdf)
+                assert_true(os.path.isfile(xl_pdf) and os.path.getsize(xl_pdf) > 2000, "Excel PDF 내보내기 실패")
+
+                # PDF 페이지 삭제 후 썸네일 동기화 + 동일 파일 덮어쓰기 저장 검증
+                p1 = os.path.join(temp_dir, "same_save.pdf")
+                p2 = os.path.join(temp_dir, "same_save_b.pdf")
+                PDFDocument.create_blank(p1, "1쪽")
+                PDFDocument.create_blank(p2, "2쪽")
+                win.open_file(p1)
+                pe = win._get_active_editor()
+                pe.pdf_doc.merge_pdfs([p2])
+                pe._rebuild_thumbnails()
+                assert_true(pe.thumb_list.count() == 2, "병합 후 썸네일 2개 불일치")
+                pe.delete_current_page()
+                assert_true(pe.thumb_list.count() == 1, "쪽 삭제 후 썸네일 동기화 실패!")
+                pe.save()  # 동일 파일 덮어쓰기 (기존 incremental 오류 수정 검증)
+                re_p = PDFDocument(p1)
+                assert_true(re_p.get_page_count() == 1, "PDF 동일 파일 덮어쓰기 저장 후 페이지 수 불일치")
+                re_p.close()
+            run_test("v3.1 서식지우기 · Excel 수식좌표/Undo/QuickCalc/PDF · PDF 썸네일/동일파일 저장 검증", test_multi_office_fixes)
+
         except Exception as e:
             traceback.print_exc()
         finally:
